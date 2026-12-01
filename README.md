@@ -6,10 +6,11 @@ into a SQLite database, together with the mass calibration and the unit mass chr
 ## Install
 
 ```
-pip install -e .
+pip install -e ".[gui]"
 ```
 
-Once esper is installed, the `esper` command is available in the PATH.
+Once esper is installed, the `esper` command is available in the PATH. Without the `gui`
+extra (PySide6, pyqtgraph), everything but `esper gui` works, e.g. on a server.
 
 You can install the gui app on linux by running
 
@@ -103,7 +104,16 @@ not fitted yet, or all of them with `-f`. Its options:
 - `--compounds NAME [NAME ...]`: the peaks of these targets only (target search), the other
   compounds of each run kept (as `esper upload --compounds`);
 - `--after DATE`, `--before DATE`: only the runs started between;
-- `--overrides`: also refit the runs that a fit override of the GUI applies to.
+- `--overrides`: also refit the runs that a fit override of the GUI applies to;
+- `--dry-run`: only list the runs that would be processed, their steps and why.
+
+Each run records what its processing was made from (`esper.provenance`, table
+`measurement_provenance`): per part (detection, identification, retention index, fit) its
+config, the targets, the library spectra matched, the RI references and the code version of
+the part. When these change, the run is outdated and `esper process` redoes the steps of the
+changed parts only (e.g. a new library spectrum: `identify`; another detection threshold:
+`peaks` and `fit`). Runs processed before this existed are not known to be outdated
+(`-f` processes them again).
 
 The method and the parameters of each step belong to the data directory: see `processing:`
 in [Data directory](#data-directory).
@@ -129,6 +139,55 @@ the tof indices around the calibrants) and the calibration is fitted with [massc
 form GC-TOF-MS data, the spectra are read with twutils, summed around each unit mass and their baseline removed with
 peaxart (`peaxart.unit_mass_sums`, `peaxart.remove_baseline`), with the mass calibration of the run
 (`esper calibrate`, else the legacy `*_mc.txt`).
+
+### GCwerks chromatograms
+
+`esper gcwerks-chromatograms` writes the chromatograms GCwerks quantifies the TOF runs on
+(`src/esper/gcwerks_chromatograms.py`): one text file per run, `<output_dir>/<run>`, with the
+total ion current (`mass 0`) and one chromatogram per ion of the GCwerks peak identification
+(the peakid version that applies at the start of the run), in its rt windows
+(`rt ± max(window, 80 s)`, merged), summed in `mass ± 0.05` with the mass calibration at each
+scan, no baseline removed. Settings in the esper.yaml of the data directory (`--data-dir`),
+or the options `--peakid`, `--output-dir`:
+
+```yaml
+gcwerks_chromatograms:
+  peakid: /path/to/gcwerks/integrator/channel0/peakid   # or one peakid file
+  output_dir: /path/to/gcwerks_chromatograms
+  # min_half_window: 80, merge_gap: 30, mz_half_width: 0.05, fixed_mz_windows: {18.0100: [17.5, 18.5], ...}
+```
+
+The runs whose file exists are skipped (`-f`: written again).
+
+### Keeping a data directory up to date
+
+`esper update <data_dir>` (`src/esper/update.py`) does the whole chain on the h5 files of the
+runs, as often as they come (each hour, each night, by hand): each run goes through `check`
+(`twutils check`: bad runs stop there, runs whose filament failed go on until then), `calibrate`,
+then `chromatograms` and `upload`, and `gcwerks` (with a `gcwerks_chromatograms:` section; it
+needs only the calibration); then `esper process` runs on the data directory. The data directory
+needs a processing method (`processing: method:`): esper finds the peaks.
+
+A step is done again only when its inputs changed (its options, the version of its code, the rt
+of a filament failure), a step it depends on was done again, or its output is missing. A step
+that failed, or a bad run, is not tried again (`--retry`) unless its h5 file or its inputs
+changed. Each step is written in the `update_run` table before it starts: if the update is
+killed during it (e.g. out of memory), it counts as failed and the next update goes on with
+the other runs. If an output directory is missing (a share not mounted), the update stops
+rather than doing every run again.
+
+```yaml
+update:
+  h5_dirs: [/media/Shuttle/TOF-Data/2026]   # the *.h5 files in them
+  since: 2026-11-25                         # the runs started before are left out
+  output_dir: /path/to/runs                 # the <run>.alpinac folders (default: next to the h5 files)
+  min_age: 600                              # s: younger h5 files wait for the next update
+  calibrate: {calibrants: config_calib.yml} # options of esper calibrate
+  mattermost_webhook: https://...           # what failed, is bad or stopped early: each new error once
+```
+
+`--force STEP` does a step again on all the runs (and the steps that depend on it), `--runs NAME`
+only on some.
 
 
 

@@ -40,7 +40,9 @@ def peakid_dir(tmp_path):
     directory = tmp_path / "peakid"
     directory.mkdir()
     (directory / "240101.0000").write_text(PEAKID)
-    (directory / "241008.0000").write_text("other 40.0 5.0 50.0 0.0 0.0\n")  # after the run
+    (directory / "241008.0000").write_text(
+        "other 40.0 5.0 50.0 0.0 0.0\n"
+    )  # after the run
     (directory / "initial").write_text("not a version\n")
     return directory
 
@@ -50,28 +52,50 @@ def test_peakid_version_of_the_run(h5_file, peakid_dir):
     assert start == pd.Timestamp(2024, 10, 7, 4, 23)
     assert peakid_file(peakid_dir, start).name == "240101.0000"
     assert peakid_file(peakid_dir, pd.Timestamp(2024, 10, 8)).name == "241008.0000"
-    assert peakid_file(peakid_dir / "241008.0000", start).name == "241008.0000"  # one file: always
+    assert (
+        peakid_file(peakid_dir / "241008.0000", start).name == "241008.0000"
+    )  # one file: always
     with pytest.raises(ValueError, match="No version"):
         peakid_file(peakid_dir, pd.Timestamp(2023, 1, 1))
 
 
 def test_merge_windows():
-    assert merge_windows([(100, 200), (0, 50), (60, 70), (190, 250)], gap=30) == [(0, 70), (100, 250)]
+    assert merge_windows([(100, 200), (0, 50), (60, 70), (190, 250)], gap=30) == [
+        (0, 70),
+        (100, 250),
+    ]
     assert merge_windows([(0, 50), (80, 90)], gap=30) == [(0, 50), (80, 90)]
 
 
 def test_windows():
     peakid = pd.DataFrame(
-        {"rt": [300.0, 340.0, 1000.0, 50.0, np.nan], "window": [10.0, 10.0, 200.0, 10.0, 10.0],
-         "target_ion": [69.0, 69.0, 18.0100, 100.00001, 50.0], "qualifier_ion_1": [np.nan, 50.0, np.nan, np.nan, 1.0],
-         "qualifier_ion_2": [np.nan] * 5})
+        {
+            "rt": [300.0, 340.0, 1000.0, 50.0, np.nan],
+            "window": [10.0, 10.0, 200.0, 10.0, 10.0],
+            "target_ion": [69.0, 69.0, 18.0100, 100.00001, 50.0],
+            "qualifier_ion_1": [np.nan, 50.0, np.nan, np.nan, 1.0],
+            "qualifier_ion_2": [np.nan] * 5,
+        }
+    )
     w = chromatogram_windows(peakid, GCWerksChromatogramsConfig())
     assert list(w["name"]) == ["18.0100", "50.0000", "69.0000", "100.0000"]
     rows = w.set_index("name")
-    assert tuple(rows.loc["69.0000", ["rt_min", "rt_max"]]) == (220.0, 420.0)  # ± 80 s, merged
-    assert tuple(rows.loc["18.0100", ["rt_min", "rt_max"]]) == (800.0, 1200.0)  # ± its window
-    assert tuple(rows.loc["100.0000", ["rt_min", "rt_max"]]) == (0.0, 130.0)  # not before 0
-    assert tuple(rows.loc["18.0100", ["mz_low", "mz_high"]]) == (17.5, 18.5)  # fixed interval
+    assert tuple(rows.loc["69.0000", ["rt_min", "rt_max"]]) == (
+        220.0,
+        420.0,
+    )  # ± 80 s, merged
+    assert tuple(rows.loc["18.0100", ["rt_min", "rt_max"]]) == (
+        800.0,
+        1200.0,
+    )  # ± its window
+    assert tuple(rows.loc["100.0000", ["rt_min", "rt_max"]]) == (
+        0.0,
+        130.0,
+    )  # not before 0
+    assert tuple(rows.loc["18.0100", ["mz_low", "mz_high"]]) == (
+        17.5,
+        18.5,
+    )  # fixed interval
     assert rows.loc["69.0000", "mz_low"] == pytest.approx(68.95)
     assert rows.loc["69.0000", "mz_high"] == pytest.approx(69.05)
 
@@ -83,7 +107,9 @@ def test_chromatograms(h5_file, peakid_dir):
     assert list(c) == ["0", "69.0000", "100.0000", "131.0000"]
     run = twutils.TofFile(h5_file)
     intensity, rt = run.read()
-    np.testing.assert_allclose(c["0"].to_numpy(), intensity.sum(axis=1, dtype=float), rtol=1e-9)
+    np.testing.assert_allclose(
+        c["0"].to_numpy(), intensity.sum(axis=1, dtype=float), rtol=1e-9
+    )
     assert len(c["0"]) == run.n_scans
     window = (rt >= 30.0) & (rt <= 50.0)  # 40 ± max(5, 10)
     np.testing.assert_array_equal(c["69.0000"].index, rt[window])
@@ -92,9 +118,13 @@ def test_chromatograms(h5_file, peakid_dir):
     for name in ("69.0000", "100.0000"):
         m = float(name)
         inside = np.flatnonzero((mz > m - 0.05) & (mz < m + 0.05))
-        expected = px.unit_mass_sums(intensity, np.array([[inside[0], inside[-1] + 1]]))[:, 0]
+        expected = px.unit_mass_sums(
+            intensity, np.array([[inside[0], inside[-1] + 1]])
+        )[:, 0]
         np.testing.assert_allclose(c[name].to_numpy(), expected[window], rtol=1e-6)
-    assert c["69.0000"].index[np.argmax(c["69.0000"].to_numpy())] == pytest.approx(RT_APEX, abs=0.5)
+    assert c["69.0000"].index[np.argmax(c["69.0000"].to_numpy())] == pytest.approx(
+        RT_APEX, abs=0.5
+    )
     assert c["131.0000"].empty  # its window is after the end of the run
 
 
@@ -118,17 +148,22 @@ def test_file_format(h5_file, peakid_dir, tmp_path):
 
 def test_write_rejects_nan(tmp_path):
     with pytest.raises(ValueError, match="not finite"):
-        write_gcwerks_file(tmp_path / "x", {"0": pd.Series([1.0, np.nan], index=[0.0, 1.0])})
+        write_gcwerks_file(
+            tmp_path / "x", {"0": pd.Series([1.0, np.nan], index=[0.0, 1.0])}
+        )
     assert not (tmp_path / "x").exists()
 
 
 def test_config(tmp_path):
     (tmp_path / "esper.yaml").write_text(
         "gcwerks_chromatograms:\n  peakid: peakid\n  output_dir: /out\n  min_half_window: 60\n"
-        "  fixed_mz_windows:\n    95: [94.6, 95.4]\n")
+        "  fixed_mz_windows:\n    95: [94.6, 95.4]\n"
+    )
     config = read_config(tmp_path)
     assert config.peakid == tmp_path / "peakid" and str(config.output_dir) == "/out"
-    assert config.min_half_window == 60.0 and config.fixed_mz_windows == {"95.0000": (94.6, 95.4)}
+    assert config.min_half_window == 60.0 and config.fixed_mz_windows == {
+        "95.0000": (94.6, 95.4)
+    }
     assert read_config(tmp_path / "none") == GCWerksChromatogramsConfig()
     with pytest.raises(ValueError, match="unknown"):
         config_from({"peak_id": "x"})
@@ -141,14 +176,24 @@ def test_cli(h5_file, peakid_dir, tmp_path, capsys):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (data_dir / "esper.yaml").write_text(
-        f"gcwerks_chromatograms:\n  peakid: {peakid_dir}\n  output_dir: {out}\n  min_half_window: 10\n")
-    assert main(["gcwerks-chromatograms", str(h5_file), "--data-dir", str(data_dir)]) == 0
+        f"gcwerks_chromatograms:\n  peakid: {peakid_dir}\n  output_dir: {out}\n  min_half_window: 10\n"
+    )
+    assert (
+        main(["gcwerks-chromatograms", str(h5_file), "--data-dir", str(data_dir)]) == 0
+    )
     path = out / "241007.0423.air.1"
     assert path.is_file()
     assert len(read_gcwerks_file(path)["69.0000"]) == 101  # 30 to 50 s, 0.2 s per scan
     path.write_text("old")
-    assert main(["gcwerks-chromatograms", str(h5_file), "--data-dir", str(data_dir)]) == 0
+    assert (
+        main(["gcwerks-chromatograms", str(h5_file), "--data-dir", str(data_dir)]) == 0
+    )
     assert "exists, skipped" in capsys.readouterr().out and path.read_text() == "old"
-    assert main(["gcwerks-chromatograms", str(h5_file), "--data-dir", str(data_dir), "-f"]) == 0
+    assert (
+        main(["gcwerks-chromatograms", str(h5_file), "--data-dir", str(data_dir), "-f"])
+        == 0
+    )
     assert path.read_text().startswith("mass 0\n")
-    assert main(["gcwerks-chromatograms", str(h5_file)]) == 2  # no peakid, no output directory
+    assert (
+        main(["gcwerks-chromatograms", str(h5_file)]) == 2
+    )  # no peakid, no output directory

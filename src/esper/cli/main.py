@@ -27,12 +27,14 @@ from esper.cli import (
     process,
     ri_refs,
     targets,
+    update,
     upload,
 )
 from esper.cli.common import Command
 
 COMMANDS: list[Command] = [
     gui.COMMAND,
+    update.COMMAND,
     upload.COMMAND,
     process.COMMAND,
     info.COMMAND,

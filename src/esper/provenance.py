@@ -57,18 +57,18 @@ _TARGET_TABLES = {
 _REFERENCE_COLUMNS = "name, ri, names, occurrence, enabled"
 
 
-def _plain(value):
+def plain(value):
     """A config (dataclass, enum, path, tuple) as JSON values."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {
-            f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value)
+            f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)
         }
     if isinstance(value, Enum):
-        return _plain(value.value)
+        return plain(value.value)
     if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
+        return {str(k): plain(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_plain(v) for v in value]
+        return [plain(v) for v in value]
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, float | int | str | bool) or value is None:
@@ -140,28 +140,28 @@ def current_inputs(con: sqlite3.Connection, config) -> dict[str, dict]:
     warned): not known then (no run is outdated by it, none recorded with it)."""
     from esper.fitting import FIT_VERSION
 
-    inputs = {FIT: {"version": FIT_VERSION, "fit": _plain(config.fit)}}
+    inputs = {FIT: {"version": FIT_VERSION, "fit": plain(config.fit)}}
     if config.method is None:
         return inputs
     inputs[DETECTION] = {
         "version": DETECTION_VERSION,
-        "baseline": _plain(config.baseline),
-        "detection": _plain(config.detection),
+        "baseline": plain(config.baseline),
+        "detection": plain(config.detection),
     }
     targets = {t: table_hash(con, t, c) for t, c in _TARGET_TABLES.items()}
     identification = {
         "version": IDENTIFICATION_VERSION,
         "method": config.method,
         "retention_index": config.uses_retention_index,
-        "rules": _plain(config.rules),
+        "rules": plain(config.rules),
         "targets": targets,
     }
     if config.method == TARGET:
-        identification["target"] = _plain(config.target)
+        identification["target"] = plain(config.target)
     else:
         from esper.target_index import TargetIndex
 
-        identification["suspect"] = _plain(config.suspect)
+        identification["suspect"] = plain(config.suspect)
         names = None
         if config.suspect.targets_only:
             names = TargetIndex.from_db(con).names_with_rt() or None
@@ -175,7 +175,7 @@ def current_inputs(con: sqlite3.Connection, config) -> dict[str, dict]:
     if config.uses_retention_index:
         inputs[RETENTION_INDEX] = {
             "version": RETENTION_INDEX_VERSION,
-            "ri": _plain(config.ri),
+            "ri": plain(config.ri),
             "references": table_hash(con, "ri_reference", _REFERENCE_COLUMNS),
             "target_ris": table_hash(con, "target", "name, ri"),
         }

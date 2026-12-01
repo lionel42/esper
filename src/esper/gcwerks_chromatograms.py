@@ -16,6 +16,8 @@ applies at the start of the run (a version applies from the date of its name on)
   calibrated range, and masses given as integers);
 - ``mass 0`` is the total ion current (all the points), over the whole run.
 
+With ``rt_stop`` (e.g. the filament failed, ``twutils.check``), the scans after it are left out.
+
 The file is named after the run (no suffix) and has this format, which GCwerks reads (keep it)::
 
     mass 0
@@ -59,6 +61,9 @@ logger = logging.getLogger(__name__)
 
 CONFIG_KEY = "gcwerks_chromatograms"
 """Section of the esper.yaml of a data directory."""
+GCWERKS_CHROMATOGRAMS_VERSION = 1
+"""Version of the files written here (``esper update`` writes them again when it changes): bump it when a
+change of the code changes them."""
 TIC = "0"
 """Name of the total ion current in the file (``mass 0``)."""
 FIXED_MZ_WINDOWS: dict[str, tuple[float, float]] = {
@@ -91,12 +96,15 @@ class GCWerksChromatogramsConfig:
     """The rt windows of a mass less than this apart [s] are merged."""
     mz_half_width: float = 0.05
     """Half width of the m/z window of a mass."""
-    fixed_mz_windows: Mapping[str, tuple[float, float]] = field(default_factory=lambda: dict(FIXED_MZ_WINDOWS))
+    fixed_mz_windows: Mapping[str, tuple[float, float]] = field(
+        default_factory=lambda: dict(FIXED_MZ_WINDOWS)
+    )
     """m/z interval of some masses (by name, :func:`mass_name`), instead of ``mass ± mz_half_width``."""
 
 
-def config_from(section: Mapping | None, base_dir: Path | None = None,
-                where: str = CONFIG_KEY) -> GCWerksChromatogramsConfig:
+def config_from(
+    section: Mapping | None, base_dir: Path | None = None, where: str = CONFIG_KEY
+) -> GCWerksChromatogramsConfig:
     """The config of a ``gcwerks_chromatograms:`` section (relative paths: from ``base_dir``)."""
     if section is None:
         return GCWerksChromatogramsConfig()
@@ -105,14 +113,20 @@ def config_from(section: Mapping | None, base_dir: Path | None = None,
     known = {f.name for f in fields(GCWerksChromatogramsConfig)}
     unknown = sorted(set(section) - known)
     if unknown:
-        raise ValueError(f"{where}: unknown {', '.join(unknown)} (expected {', '.join(sorted(known))})")
+        raise ValueError(
+            f"{where}: unknown {', '.join(unknown)} (expected {', '.join(sorted(known))})"
+        )
     values = {}
     for key, value in section.items():
         if value is None:
             continue
         if key in ("peakid", "output_dir"):
             path = Path(value).expanduser()
-            values[key] = path if path.is_absolute() or base_dir is None else Path(base_dir) / path
+            values[key] = (
+                path
+                if path.is_absolute() or base_dir is None
+                else Path(base_dir) / path
+            )
         elif key == "fixed_mz_windows":
             if not isinstance(value, Mapping):
                 raise ValueError(f"{where}.{key}: expected 'mass: [low, high]' entries")
@@ -122,7 +136,9 @@ def config_from(section: Mapping | None, base_dir: Path | None = None,
                     low, high = (float(b) for b in bounds)
                     windows[mass_name(mass)] = (low, high)
                 except (TypeError, ValueError):
-                    raise ValueError(f"{where}.{key}.{mass}: expected [low, high], not {bounds!r}") from None
+                    raise ValueError(
+                        f"{where}.{key}.{mass}: expected [low, high], not {bounds!r}"
+                    ) from None
                 if not low < high:
                     raise ValueError(f"{where}.{key}.{mass}: low must be below high")
             values[key] = windows
@@ -130,7 +146,9 @@ def config_from(section: Mapping | None, base_dir: Path | None = None,
             try:
                 values[key] = float(value)
             except (TypeError, ValueError):
-                raise ValueError(f"{where}.{key}: expected a number, not {value!r}") from None
+                raise ValueError(
+                    f"{where}.{key}: expected a number, not {value!r}"
+                ) from None
     return GCWerksChromatogramsConfig(**values)
 
 
@@ -152,7 +170,9 @@ def run_start(file) -> pd.Timestamp:
     if start is None:
         utc = file.start_time
         if utc is None:
-            raise ValueError(f"{file.path.name}: start unknown (not in the name nor in the file)")
+            raise ValueError(
+                f"{file.path.name}: start unknown (not in the name nor in the file)"
+            )
         start = pd.Timestamp(utc.astimezone().replace(tzinfo=None))
     return start
 
@@ -175,7 +195,9 @@ def peakid_file(peakid: str | PathLike, start: pd.Timestamp) -> Path:
     return Path(valid.iloc[-1])
 
 
-def merge_windows(windows: list[tuple[float, float]], gap: float) -> list[tuple[float, float]]:
+def merge_windows(
+    windows: list[tuple[float, float]], gap: float
+) -> list[tuple[float, float]]:
     """rt windows sorted, those overlapping or less than ``gap`` apart merged."""
     merged: list[list[float]] = []
     for start, stop in sorted(windows):
@@ -186,7 +208,9 @@ def merge_windows(windows: list[tuple[float, float]], gap: float) -> list[tuple[
     return [(a, b) for a, b in merged]
 
 
-def chromatogram_windows(peakid: pd.DataFrame, config: GCWerksChromatogramsConfig | None = None) -> pd.DataFrame:
+def chromatogram_windows(
+    peakid: pd.DataFrame, config: GCWerksChromatogramsConfig | None = None
+) -> pd.DataFrame:
     """The chromatograms of a peak identification (:func:`gcwerks.io.peakid.read_peakid`).
 
     :return: one row per rt window: ``name`` (:func:`mass_name`), ``mz_low``, ``mz_high``, ``rt_min``,
@@ -204,12 +228,19 @@ def chromatogram_windows(peakid: pd.DataFrame, config: GCWerksChromatogramsConfi
         for ion in ION_COLUMNS:
             mass = float(getattr(line, ion))
             if math.isfinite(mass) and mass > 0:
-                windows.setdefault(mass_name(mass), []).append((max(0.0, rt - half), rt + half))
+                windows.setdefault(mass_name(mass), []).append(
+                    (max(0.0, rt - half), rt + half)
+                )
     rows = []
     for name in sorted(windows, key=float):
         low, high = config.fixed_mz_windows.get(
-            name, (float(name) - config.mz_half_width, float(name) + config.mz_half_width))
-        rows += [(name, low, high, a, b) for a, b in merge_windows(windows[name], config.merge_gap)]
+            name,
+            (float(name) - config.mz_half_width, float(name) + config.mz_half_width),
+        )
+        rows += [
+            (name, low, high, a, b)
+            for a, b in merge_windows(windows[name], config.merge_gap)
+        ]
     return pd.DataFrame(rows, columns=["name", "mz_low", "mz_high", "rt_min", "rt_max"])
 
 
@@ -228,7 +259,11 @@ class GCWerksChromatograms:
     """The run (:class:`twutils.TofFile`)."""
     runtime: float
 
-    def write(self, output_dir: str | PathLike | None = None, path: str | PathLike | None = None) -> Path:
+    def write(
+        self,
+        output_dir: str | PathLike | None = None,
+        path: str | PathLike | None = None,
+    ) -> Path:
         """Write the file (:func:`write_gcwerks_file`): ``path``, or ``<output_dir>/<run>``."""
         if path is None:
             if output_dir is None:
@@ -237,20 +272,29 @@ class GCWerksChromatograms:
         return write_gcwerks_file(path, self.chromatograms)
 
 
-def write_gcwerks_file(path: str | PathLike, chromatograms: Mapping[str, pd.Series]) -> Path:
+def write_gcwerks_file(
+    path: str | PathLike, chromatograms: Mapping[str, pd.Series]
+) -> Path:
     """Write chromatograms in the GCwerks format (see the module). The file is written next to
     ``path`` under a hidden name, then renamed: never seen half written (e.g. by the upload to GCwerks)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
-    with temporary.open("w") as f:
-        for name, serie in chromatograms.items():
-            values = serie.to_numpy(dtype=float)
-            if not np.isfinite(values).all():
-                raise ValueError(f"mass {name}: values not finite")
-            f.write(f"mass {name}\n")
-            f.writelines(f"{rt:.2f} {value:.1f}\n" for rt, value in zip(serie.index.to_numpy(dtype=float), values))
-    os.replace(temporary, path)
+    try:
+        with temporary.open("w") as f:
+            for name, serie in chromatograms.items():
+                values = serie.to_numpy(dtype=float)
+                if not np.isfinite(values).all():
+                    raise ValueError(f"mass {name}: values not finite")
+                f.write(f"mass {name}\n")
+                f.writelines(
+                    f"{rt:.2f} {value:.1f}\n"
+                    for rt, value in zip(serie.index.to_numpy(dtype=float), values)
+                )
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -273,8 +317,15 @@ def read_gcwerks_file(path: str | PathLike) -> dict[str, pd.Series]:
         else:
             rts[name].append(float(tokens[0]))
             values[name].append(float(tokens[1]))
-    return {n: pd.Series(values[n], index=pd.Index(rts[n], dtype=float, name="rt"), dtype=float, name=n)
-            for n in rts}
+    return {
+        n: pd.Series(
+            values[n],
+            index=pd.Index(rts[n], dtype=float, name="rt"),
+            dtype=float,
+            name=n,
+        )
+        for n in rts
+    }
 
 
 def gcwerks_chromatograms(
@@ -284,6 +335,7 @@ def gcwerks_chromatograms(
     segments: tuple[int, int] | None = None,
     calibration=None,
     ionisation: str = "EI",
+    rt_stop: float | None = None,
     block: int = 600,
 ) -> GCWerksChromatograms:
     """The chromatograms of a run for GCwerks (see the module).
@@ -293,26 +345,25 @@ def gcwerks_chromatograms(
     :param segments: segment range [start, stop[ read (summed): required for files with several.
     :param calibration: mass calibration, or its file; default ``twutils.calibration_for``.
     :param ionisation: name of the legacy calibration files.
+    :param rt_stop: the scans after it are left out (default: the whole run).
     :param block: scans read at once.
     """
     import peaxart as px
     from gcwerks.io.peakid import read_peakid
-    from masscal import MassCalibration
-    from twutils import TofFile, calibration_for
+    from twutils import TofFile
 
-    from esper.chromatograms import mz_point_bounds
+    from esper.chromatograms import mz_point_bounds, resolve_calibration
 
     t0 = time.perf_counter()
     config = config or GCWerksChromatogramsConfig()
     peakid = peakid if peakid is not None else config.peakid
     if peakid is None:
-        raise ValueError(f"No peakid (the {CONFIG_KEY}: peakid: of the esper.yaml, or given)")
+        raise ValueError(
+            f"No peakid (the {CONFIG_KEY}: peakid: of the esper.yaml, or given)"
+        )
     file = file if isinstance(file, TofFile) else TofFile(file)
     segments = file.resolve_segments(segments)
-    if calibration is None:
-        calibration = calibration_for(file, segments, ionisation)
-    elif not isinstance(calibration, MassCalibration):
-        calibration = calibration_for(file, segments, ionisation, mc_file=calibration)
+    calibration = resolve_calibration(file, segments, calibration, ionisation)
     path = peakid_file(peakid, run_start(file))
     windows = chromatogram_windows(read_peakid(path), config)
     masses = windows.drop_duplicates("name")
@@ -320,8 +371,11 @@ def gcwerks_chromatograms(
 
     sums, tic, rts = [], [], []
     with file.open():
-        for _, rt, data in file.iter_blocks(block, 0, None, segments):
-            sums.append(px.unit_mass_sums(data, mz_point_bounds(calibration, rt, low, high)))
+        scans = file.scan_range(*file.rt_range(None, rt_stop))
+        for _, rt, data in file.iter_blocks(block, 0, None, segments, scans):
+            sums.append(
+                px.unit_mass_sums(data, mz_point_bounds(calibration, rt, low, high))
+            )
             tic.append(data.sum(axis=1, dtype=float))
             rts.append(rt)
     rt = np.concatenate(rts) if rts else np.zeros(0)
@@ -334,17 +388,34 @@ def gcwerks_chromatograms(
         for w in windows[windows["name"] == name].itertuples():
             keep |= (rt >= w.rt_min) & (rt <= w.rt_max)
         # written even if empty (its windows after the end of the run): every peakid mass has its block
-        chromatograms[name] = pd.Series(sums[keep, k], index=pd.Index(rt[keep], name="rt"), name=name)
+        chromatograms[name] = pd.Series(
+            sums[keep, k], index=pd.Index(rt[keep], name="rt"), name=name
+        )
     runtime = time.perf_counter() - t0
-    logger.info("%s: %d chromatograms (peakid %s, calibration %s) in %.1f s", file.path.name,
-                len(chromatograms) - 1, path.name, calibration.source, runtime)
-    return GCWerksChromatograms(chromatograms=chromatograms, windows=windows, peakid=path, file=file,
-                                runtime=runtime)
+    logger.info(
+        "%s: %d chromatograms (peakid %s, calibration %s) in %.1f s",
+        file.path.name,
+        len(chromatograms) - 1,
+        path.name,
+        calibration.source,
+        runtime,
+    )
+    return GCWerksChromatograms(
+        chromatograms=chromatograms,
+        windows=windows,
+        peakid=path,
+        file=file,
+        runtime=runtime,
+    )
 
 
-def gcwerks_chromatograms_to_file(file, config: GCWerksChromatogramsConfig | None = None,
-                                  output_dir: str | PathLike | None = None, force: bool = False,
-                                  **kwargs) -> Path | None:
+def gcwerks_chromatograms_to_file(
+    file,
+    config: GCWerksChromatogramsConfig | None = None,
+    output_dir: str | PathLike | None = None,
+    force: bool = False,
+    **kwargs,
+) -> Path | None:
     """:func:`gcwerks_chromatograms` written to ``<output_dir>/<run>`` (default ``config.output_dir``);
     None if the file exists (not ``force``)."""
     from twutils import TofFile
@@ -352,7 +423,9 @@ def gcwerks_chromatograms_to_file(file, config: GCWerksChromatogramsConfig | Non
     config = config or GCWerksChromatogramsConfig()
     output_dir = output_dir if output_dir is not None else config.output_dir
     if output_dir is None:
-        raise ValueError(f"No output directory (the {CONFIG_KEY}: output_dir: of the esper.yaml, or given)")
+        raise ValueError(
+            f"No output directory (the {CONFIG_KEY}: output_dir: of the esper.yaml, or given)"
+        )
     file = file if isinstance(file, TofFile) else TofFile(file)
     path = Path(output_dir) / file.stem
     if path.exists() and not force:
@@ -365,6 +438,7 @@ def gcwerks_chromatograms_to_file(file, config: GCWerksChromatogramsConfig | Non
 
 __all__ = [
     "CONFIG_KEY",
+    "GCWERKS_CHROMATOGRAMS_VERSION",
     "FIXED_MZ_WINDOWS",
     "GCWerksChromatograms",
     "GCWerksChromatogramsConfig",

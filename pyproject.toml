@@ -15,10 +15,10 @@ dependencies = [
     "pyarrow",
     "xarray",
     "h5netcdf",
-    "PySide6",
-    "pyqtgraph",
     "jcamp>=1.3",
     "pyyaml",
+    # the substances Excel file (esper targets, esper.targets.read_substances)
+    "openpyxl",
     "scipy",
     "peaxart @ git+https://github.com/lionel42/peaxart.git",
     # h5 files: spectra, timing, where the calibration files are (esper.mass_cal, esper.calibrate)
@@ -30,6 +30,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# the GUI (esper gui); the rest of esper (CLI, processing) runs without Qt
+gui = ["PySide6", "pyqtgraph"]
 # plots of the mass calibration (esper calibrate --plots, esper plot-calibration)
 plots = ["matplotlib>=3.6"]
 
@@ -40,7 +42,7 @@ esper = "esper.cli.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-esper = ["resources/*.svg"]
+esper = ["resources/*.svg", "resources/*.csv"]
 
 [tool.ruff]
 line-length = 88

@@ -18,7 +18,9 @@ from esper.cli.common import (
 
 logger = logging.getLogger(__name__)
 
-HELP = "Chromatograms of h5 files for GCwerks (the m/z windows of its peak identification)"
+HELP = (
+    "Chromatograms of h5 files for GCwerks (the m/z windows of its peak identification)"
+)
 DESCRIPTION = (
     "Sum the spectra of h5 files in the m/z windows of the ions of the GCwerks peak "
     "identification (the version that applies at the start of each run), in their rt "
@@ -76,7 +78,9 @@ def run(args: argparse.Namespace) -> int:
         return 1
     try:
         config = (
-            read_config(args.data_dir) if args.data_dir else GCWerksChromatogramsConfig()
+            read_config(args.data_dir)
+            if args.data_dir
+            else GCWerksChromatogramsConfig()
         )
     except ValueError as e:
         print(e, file=sys.stderr)

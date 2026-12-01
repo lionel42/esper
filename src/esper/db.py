@@ -36,10 +36,10 @@ GITIGNORE = f"""\
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 # Versions that are upgraded by creating the missing tables and columns (3: the area
 # columns of an unreleased version, kept)
-COMPATIBLE_VERSIONS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+COMPATIBLE_VERSIONS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
 # Oldest SCHEMA_VERSION of esper that can still use a database of this version, stored in
 # the database so that older esper versions know whether they can use it. A schema change
 # that only adds tables or nullable columns keeps it, a breaking change sets it to SCHEMA_VERSION.
@@ -57,6 +57,7 @@ MIN_READER_VERSION = 12
 # instead of left_base_scan / right_base_scan; width_scans dropped)
 # (13 keeps it: the tables ri_reference and measurement_ri_reference)
 # (14 keeps it: the table measurement_provenance)
+# (15 keeps it: the table update_run)
 # MIN_READER_VERSION of the schema versions written before schema_info existed
 LEGACY_MIN_READER_VERSIONS = {3: 2}  # 3 only adds nullable columns
 
@@ -406,6 +407,23 @@ CREATE TABLE IF NOT EXISTS measurement_provenance (
     versions            TEXT,                   -- JSON: package versions when done
     done_at             TEXT NOT NULL,          -- ISO, UTC
     PRIMARY KEY (measurement_id, part)
+);
+
+-- The h5 files of esper update (esper.update): the steps done on each (their inputs), its
+-- quality check, and the runs left out (bad: the check; failed: a step)
+CREATE TABLE IF NOT EXISTS update_run (
+    name                TEXT PRIMARY KEY,       -- the run (h5 file name without .h5)
+    h5_file             TEXT NOT NULL,
+    h5_mtime            REAL NOT NULL,          -- of the h5 file: a change makes it a new run
+    h5_size             INTEGER NOT NULL,
+    qc_status           TEXT,                   -- twutils.RunStatus
+    qc_message          TEXT,
+    rt_stop_s           REAL,                   -- processed until (filament failed, switched off)
+    status              TEXT NOT NULL,          -- done, bad (check), failed (steps: failures)
+    steps               TEXT NOT NULL,          -- JSON {step: hash of the inputs it was done or tried with}
+    failures            TEXT NOT NULL,          -- JSON {step: error} of the steps that failed ('running': now)
+    process_error       TEXT,                   -- of its esper process
+    updated_at          TEXT NOT NULL           -- ISO, UTC
 );
 
 -- The references found in each run

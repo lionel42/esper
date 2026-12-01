@@ -26,6 +26,10 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+CALIBRATE_VERSION = 1
+"""Version of the calibrations made here (``esper update`` makes them again when it changes): bump it when
+a change of the code changes them."""
+
 
 def _initial(initial, calibrants, file):
     from masscal import MassCalibration

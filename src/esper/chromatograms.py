@@ -62,6 +62,19 @@ SUFFIX = "unit_mass_chromatos.parquet"
 """``<run>.<SUFFIX>``: the name of the legacy pipeline (the segments are in the column names)."""
 PROVENANCE = "esper"
 """Key of the provenance in the ``attrs`` of the chromatograms (and the parquet metadata)."""
+CHROMATOGRAMS_VERSION = 1
+"""Version of the chromatograms made here (``esper update`` makes them again when it changes): bump it
+when a change of the code changes them."""
+
+
+def resolve_calibration(file: TofFile, segments: tuple[int, int],
+                        calibration: MassCalibration | str | PathLike | None = None,
+                        ionisation: Ionisation = "EI") -> MassCalibration:
+    """The mass calibration of a run: ``calibration`` if one, read if a file, else found next to the h5
+    file (``twutils.calibration_for``: ``esper calibrate``, then the legacy files of ``ionisation``)."""
+    if isinstance(calibration, MassCalibration):
+        return calibration
+    return calibration_for(file, segments, ionisation, mc_file=calibration)
 
 
 @dataclass
@@ -249,10 +262,7 @@ def unit_mass_chromatograms(
     t0 = time.perf_counter()
     file = file if isinstance(file, TofFile) else TofFile(file)
     segments = file.resolve_segments(segments)
-    if calibration is None:
-        calibration = calibration_for(file, segments, ionisation)
-    elif not isinstance(calibration, MassCalibration):
-        calibration = calibration_for(file, segments, ionisation, mc_file=calibration)
+    calibration = resolve_calibration(file, segments, calibration, ionisation)
     config = config or px.UnitMassConfig()
     if mass_axis not in ("drift", "end"):
         raise ValueError(f"mass_axis: 'drift' or 'end', not {mass_axis!r}")
@@ -344,14 +354,17 @@ def chromatograms_to_file(file: TofFile | str | PathLike, output: str | PathLike
 
 
 __all__ = [
+    "CHROMATOGRAMS_VERSION",
     "UnitMassChromatograms",
     "acquisition_cuts",
     "baseline_cuts",
     "chromatograms_to_file",
     "column_prefix",
     "default_masses",
+    "mz_point_bounds",
     "part_path",
     "provenance",
     "read_chromatograms",
+    "resolve_calibration",
     "unit_mass_chromatograms",
 ]
