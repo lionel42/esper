@@ -105,7 +105,6 @@ not fitted yet, or all of them with `-f`. Its options:
   compounds of each run kept (as `esper upload --compounds`);
 - `--after DATE`, `--before DATE`: only the runs started between;
 - `--overrides`: also refit the runs that a fit override of the GUI applies to;
-- `--dry-run`: only list the runs that would be processed, their steps and why.
 
 Each run records what its processing was made from (`esper.provenance`, table
 `measurement_provenance`): per part (detection, identification, retention index, fit) its
