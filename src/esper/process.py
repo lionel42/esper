@@ -23,6 +23,7 @@ from esper.processing.config import (
     read_processing_config,
     resolve_method,
 )
+from esper.provenance import outdated
 from esper.sources import get_source, in_dates, name_width, peak_source, run_label
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,20 @@ class RunProcessing:
         )
         self.names = self.processor.target_names(compounds) if compounds else None
         self._target_search = None
+        self._inputs = None
+
+    @property
+    def inputs(self) -> dict[str, dict]:
+        """The inputs of each part of the processing now (``esper.provenance``)."""
+        if self._inputs is None:
+            from esper.provenance import current_inputs
+
+            self._inputs = (
+                self.processor.inputs
+                if self.processor is not None
+                else current_inputs(self.con, self.config)
+            )
+        return self._inputs
 
     @property
     def target_search(self):
@@ -180,6 +195,8 @@ class RunProcessing:
         """Fit the peaks of a run (``esper.fitting.fit_measurement``)."""
         from esper.fitting import fit_measurement
         from esper.fitting import summary as fit_summary
+        from esper.provenance import FIT as FIT_PART
+        from esper.provenance import record
 
         label = self._label(name)
         try:
@@ -192,6 +209,9 @@ class RunProcessing:
                 config=self.config.fit,
                 target_search=self.target_search,
             )
+            if table is not None:
+                record(self.con, mid, self.inputs, [FIT_PART])
+                dropped = self._drop_unfitted(mid)
         except Exception as e:
             logger.exception(f"{label} fit failed")
             self.summary.fit_failed.append((name, repr(e)))
@@ -200,7 +220,6 @@ class RunProcessing:
             logger.warning(f"{label} no chromatograms, not fitted")
             return
         self.summary.fitted.append(name)
-        dropped = self._drop_unfitted(mid)
         deleted = f"; {dropped} unfitted one-peak compounds deleted" if dropped else ""
         self.report(f"{label} {fit_summary(table)}{deleted}")
 
@@ -268,6 +287,8 @@ def to_run(
     force: bool = False,
     overrides: bool = False,
     compounds: bool = False,
+    outdated: dict[int, set[str]] | None = None,
+    redo: set[str] | None = None,
 ) -> list[tuple[int, str, set[str]]]:
     """(measurement_id, name, steps) of the runs to process, by acquisition time.
 
@@ -277,7 +298,10 @@ def to_run(
     esper (all if ``force``), and those a fit override applies to (``overrides``); not
     with ``compounds`` (only their compounds are processed, peaks and fit). The
     identification alone (``IDENTIFY``) and the retention indices alone (``RI``): of all
-    the runs whose peaks esper found with ``method`` (and not found again here).
+    the runs whose peaks esper found with ``method`` (and not found again here). The runs
+    whose processing is outdated (``outdated``: measurement_id -> its parts, see
+    ``esper.provenance.outdated``): the steps of those parts (``outdated_steps``) that
+    are in ``redo`` (None: ``steps``); not with ``compounds``.
     """
     from esper.fitting import to_fit
     from esper.processing import PEAK_SOURCE
@@ -287,14 +311,27 @@ def to_run(
     if PEAKS in steps:
         for mid, _ in to_process(con, method, force):
             todo[mid] = steps & {PEAKS, FIT}
-    alone = steps & {IDENTIFY, RI}
-    if alone and not compounds:
+    # the steps alone: of the runs whose peaks esper found and identified with method
+    identified = {
+        mid
         for (mid,) in con.execute(
             "SELECT measurement_id FROM measurement WHERE peak_source = ?"
             " AND identification = ?",
             (PEAK_SOURCE, method),
-        ):
+        )
+    }
+    alone = steps & {IDENTIFY, RI}
+    if alone and not compounds:
+        for mid in identified:
             todo.setdefault(mid, set()).update(alone)
+    for mid, parts in (outdated or {}).items():
+        if compounds:
+            break
+        again = outdated_steps(parts, method) & (steps if redo is None else redo)
+        if mid not in identified:  # e.g. another method: its peaks step, if asked
+            again -= {IDENTIFY, RI}
+        if again:
+            todo.setdefault(mid, set()).update(again)
     if FIT in steps and not compounds:
         fits = to_fit(con, force)
         if overrides and not force:
@@ -310,6 +347,26 @@ def to_run(
         )
         if mid in todo
     ]
+
+
+def outdated_steps(parts: set[str], method: str | None) -> set[str]:
+    """The steps that make outdated parts of the processing of a run again
+    (``esper.provenance``): the detection, or the identification of target search, the
+    peaks and their fit; the identification of suspect screening, the identification
+    step; the retention indices, theirs; the fit, the fit."""
+    from esper.provenance import DETECTION, IDENTIFICATION, RETENTION_INDEX
+    from esper.provenance import FIT as FIT_PART
+
+    steps = set()
+    if DETECTION in parts or (IDENTIFICATION in parts and method == TARGET):
+        return {PEAKS, FIT}
+    if IDENTIFICATION in parts:
+        steps.add(IDENTIFY)
+    elif RETENTION_INDEX in parts:
+        steps.add(RI)
+    if FIT_PART in parts:
+        steps.add(FIT)
+    return steps
 
 
 def check_method(
@@ -370,8 +427,12 @@ def process(
     after: datetime | None = None,
     before: datetime | None = None,
     report: Callable[[str], None] = logger.info,
+    dry_run: bool = False,
 ) -> ProcessSummary:
-    """Process the runs of a data directory that need it (see ``to_run``).
+    """Process the runs of a data directory that need it (see ``to_run``), also those
+    whose processing is outdated (``esper.provenance``: the steps of their outdated
+    parts, ``outdated_steps``; with ``steps`` given, of those only: e.g. ``PEAKS`` and
+    ``FIT`` do not redo an outdated identification of suspect screening, ``IDENTIFY``).
 
     ``steps``: ``PEAKS`` (found and identified with the method of the data directory,
     ``method``: declared if not yet, see :func:`esper.processing.resolve_method`),
@@ -380,7 +441,8 @@ def process(
     ``RunProcessing``. ``overrides``: also fit again the runs that a fit override
     applies to. ``after``, ``before``: only the runs started on or after ``after`` and
     before ``before`` (see ``esper.sources.in_dates``). ``report``: the progress, one
-    line each (see ``RunProcessing``).
+    line each (see ``RunProcessing``). ``dry_run``: only report the runs and their steps
+    (and why, for the outdated ones), nothing processed.
 
     Raises ProcessingConfigError (before anything is written) without a method for the
     ``PEAKS`` asked or ``compounds``, with ``compounds`` but not the ``PEAKS`` step or
@@ -401,6 +463,8 @@ def process(
         compounds or (steps is not None and ({PEAKS, IDENTIFY, RI} & set(steps)))
     ):
         raise no_method(data_dir)
+    # the steps of the outdated parts: all of them by default, else those asked
+    redo = set(steps) if steps is not None else set(STEPS) if has_method else {FIT}
     if steps is None:
         steps = set(DEFAULT_STEPS) if has_method else {FIT}
     steps = set(steps)
@@ -421,21 +485,39 @@ def process(
             "--overrides: fits whole runs again, needs the fit step and no --compounds"
         )
     # create: brings an older schema up to date
-    con = db.connect(data_dir, create=True)
+    # a dry run writes nothing (not even a schema upgrade)
+    con = db.connect(data_dir, readonly=dry_run, create=not dry_run)
     try:
         # the compounds checked (targets of the database) before declaring the method
         runs = RunProcessing(con, data_dir, config, compounds=compounds, report=report)
-        resolve_method(data_dir, method)
+        resolve_method(data_dir, method, declare=not dry_run)
         if config.method is None:
             _warn_without_peaks(con, data_dir)
+        old = {} if force or compounds else outdated(con, runs.inputs)
+        old = {
+            mid: parts
+            for mid, parts in old.items()
+            if outdated_steps(parts, config.method) & redo
+        }
         todo = [
             run
-            for run in to_run(con, config.method, steps, force, overrides, compounds)
+            for run in to_run(
+                con, config.method, steps, force, overrides, compounds, old, redo
+            )
             if in_dates(run[1], after, before)
         ]
         runs.width = name_width(name for _, name, _ in todo)
+        if dry_run:
+            report(f"runs to process: {len(todo)} (dry run)")
+            for mid, name, run_steps in todo:
+                why = (
+                    f" (outdated: {', '.join(sorted(old[mid]))})" if mid in old else ""
+                )
+                ordered = [step for step in STEPS if step in run_steps]
+                report(f"{run_label(name, runs.width)} {' '.join(ordered)}{why}")
+            return runs.summary
         with contextlib.ExitStack() as stack:
-            if FIT in steps:
+            if any(FIT in run_steps for _, _, run_steps in todo):
                 runs.pool = stack.enter_context(fit_pool(workers))
             report(f"runs to process: {len(todo)}")
             if runs.names:

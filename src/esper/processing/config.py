@@ -268,8 +268,11 @@ def read_processing_config(data_dir: Path) -> ProcessingConfig:
     return processing_config(db.read_config(data_dir).get(PROCESSING_KEY), where)
 
 
-def resolve_method(data_dir: Path, method: str | None = None) -> str | None:
-    """The method of a data directory, declared in its esper.yaml if given and not yet.
+def resolve_method(
+    data_dir: Path, method: str | None = None, declare: bool = True
+) -> str | None:
+    """The method of a data directory, declared in its esper.yaml if given and not yet
+    (``declare``: False, only checked, e.g. a dry run).
 
     ``method``: as asked (``--method``), must be the declared one. None if neither.
     """
@@ -287,6 +290,8 @@ def resolve_method(data_dir: Path, method: str | None = None) -> str | None:
                 f" {db.CONFIG_FILENAME}), not {method}: change it there to change it"
             )
         return declared
+    if not declare:
+        return method
     try:
         db.add_config_entries(data_dir, PROCESSING_KEY, {"method": method})
     except ValueError as e:  # e.g. processing: written on one line ({...})

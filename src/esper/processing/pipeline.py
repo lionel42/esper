@@ -17,6 +17,7 @@ from esper.processing.config import (
     ProcessingConfigError,
     read_processing_config,
 )
+from esper.provenance import DETECTION, FIT, IDENTIFICATION, RETENTION_INDEX
 from esper.target_index import TargetIndex
 
 logger = logging.getLogger(__name__)
@@ -73,10 +74,12 @@ def _store(
     """Replace the peaks, compounds, candidates and retention index references found
     (``references``, None: none) of a measurement (single transaction); the fit and the
     identifications edited by hand are dropped."""
+    from esper.provenance import forget
     from esper.retention_index import FOUND_COLUMNS, store_run_references
 
     peaks = peaks.assign(compound_idx=peaks["compound_idx"].astype("Int64"))
     with con:
+        forget(con, mid)  # recorded again by the caller
         for table in (
             "peak",
             "extraction_peak",
@@ -197,10 +200,26 @@ class Processor:
         self._target_search = None
         self._libraries = None
         self._references: pd.DataFrame | None = None
+        self._inputs: dict | None = None
 
     @property
     def method(self) -> str:
         return self.config.method
+
+    @property
+    def inputs(self) -> dict[str, dict]:
+        """The inputs of each part of the processing now (``esper.provenance``)."""
+        if self._inputs is None:
+            from esper.provenance import current_inputs
+
+            self._inputs = current_inputs(self.con, self.config)
+        return self._inputs
+
+    def record(self, measurement_id: int, *parts: str) -> None:
+        """Record parts of the processing of a run as done now (``esper.provenance``)."""
+        from esper.provenance import record
+
+        record(self.con, measurement_id, self.inputs, parts)
 
     @property
     def targets(self) -> TargetIndex:
@@ -362,6 +381,7 @@ class Processor:
         if merges:
             peaks, compounds, candidates, found = identified()
         self._update_identification(mid, compounds, candidates, found, replace=True)
+        self.record(mid, IDENTIFICATION, RETENTION_INDEX)
         dropped = 0
         if self.config.rules.drop_unfitted_single_peaks:
             dropped = drop_unfitted_single_peaks(self.con, mid)
@@ -509,6 +529,7 @@ class Processor:
             self.config.suspect,
         )
         self._update_identification(mid, compounds, candidates, found, replace=False)
+        self.record(mid, RETENTION_INDEX)
         return found
 
     def _chromatograms(self, mid: int) -> tuple[pd.DataFrame, object] | None:
@@ -553,9 +574,10 @@ class Processor:
             compounds = compounds.assign(compound_name=None, valid_candidate=0)
             peaks, compounds, candidates, found = self.identify(peaks, compounds, time)
         _store(self.con, mid, self.method, peaks, compounds, candidates, found)
+        self.record(mid, DETECTION, IDENTIFICATION, RETENTION_INDEX)
         if not fit:
             return peaks
-        return fit_measurement(
+        table = fit_measurement(
             self.con,
             mid,
             self.data_dir,
@@ -564,6 +586,8 @@ class Processor:
             self.config.fit,
             self.target_search,
         )
+        self.record(mid, FIT)
+        return table
 
     def process_compounds(
         self,

@@ -26,7 +26,12 @@ DESCRIPTION = (
     "(target: target search, suspect: suspect screening) and the parameters of each "
     "step are in the 'processing:' of the esper.yaml of the data directory (see "
     "esper.processing.config). Unlike esper upload, the runs are not read again: only "
-    "the database and the chromatograms of the data directory."
+    "the database and the chromatograms of the data directory. Each run records what its"
+    " processing was made from (esper.provenance: the config of each part, the targets,"
+    " the library spectra, the RI references, the code versions of the parts): the runs"
+    " whose inputs changed since are outdated and get the steps of those parts again"
+    " (with --steps, of those steps only: e.g. --steps peaks fit does not redo an"
+    " outdated identification, identify does); --dry-run shows them."
 )
 
 
@@ -65,6 +70,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="also fit again the runs that a fit override applies to (made in the GUI:"
         " right click on a compound, Refit peaks)",
     )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="only list the runs that would be processed, their steps and, for those"
+        " whose processing is outdated, which parts (nothing processed)",
+    )
     add_dates(parser)
     add_workers(parser)
 
@@ -88,6 +100,7 @@ def run(args: argparse.Namespace) -> int:
             after=args.after,
             before=args.before,
             report=print,
+            dry_run=args.dry_run,
         )
     except ValueError as e:  # ProcessingConfigError, or an invalid esper.yaml
         print(e, file=sys.stderr)

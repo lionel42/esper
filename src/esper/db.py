@@ -36,10 +36,10 @@ GITIGNORE = f"""\
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 # Versions that are upgraded by creating the missing tables and columns (3: the area
 # columns of an unreleased version, kept)
-COMPATIBLE_VERSIONS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+COMPATIBLE_VERSIONS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
 # Oldest SCHEMA_VERSION of esper that can still use a database of this version, stored in
 # the database so that older esper versions know whether they can use it. A schema change
 # that only adds tables or nullable columns keeps it, a breaking change sets it to SCHEMA_VERSION.
@@ -56,6 +56,7 @@ MIN_READER_VERSION = 12
 # (12: the prominence bases of the peaks in seconds, left_base_s / right_base_s,
 # instead of left_base_scan / right_base_scan; width_scans dropped)
 # (13 keeps it: the tables ri_reference and measurement_ri_reference)
+# (14 keeps it: the table measurement_provenance)
 # MIN_READER_VERSION of the schema versions written before schema_info existed
 LEGACY_MIN_READER_VERSIONS = {3: 2}  # 3 only adds nullable columns
 
@@ -122,7 +123,10 @@ ADDED_COLUMNS = {
         ("fit_area", "REAL"),  # [counts * s]
         ("fit_area_u", "REAL"),
         ("fit_sn", "REAL"),  # signal to noise
-        ("fit_shape", "TEXT"),  # name of the peak function ('emg', 'pap_papai'), peaxart.shapes.SHAPES
+        (
+            "fit_shape",
+            "TEXT",
+        ),  # name of the peak function ('emg', 'pap_papai'), peaxart.shapes.SHAPES
         ("fit_shape_rt_s", "REAL"),  # its location
         ("fit_shape_height", "REAL"),  # its amplitude
         # derivative of the background at the apex [counts / s] (NULL: constant)
@@ -392,6 +396,18 @@ CREATE TABLE IF NOT EXISTS ri_reference (
     note                TEXT
 );
 
+-- What each part of the processing of a run was made from (esper.provenance): a change of
+-- its inputs marks it outdated
+CREATE TABLE IF NOT EXISTS measurement_provenance (
+    measurement_id      INTEGER REFERENCES measurement ON DELETE CASCADE,
+    part                TEXT,                   -- detection, identification, retention_index, fit
+    input_hash          TEXT NOT NULL,          -- of the inputs
+    inputs              TEXT NOT NULL,          -- JSON: configs, hashes of targets, libraries, ...
+    versions            TEXT,                   -- JSON: package versions when done
+    done_at             TEXT NOT NULL,          -- ISO, UTC
+    PRIMARY KEY (measurement_id, part)
+);
+
 -- The references found in each run
 CREATE TABLE IF NOT EXISTS measurement_ri_reference (
     measurement_id      INTEGER REFERENCES measurement ON DELETE CASCADE,
@@ -603,9 +619,7 @@ def _check_version(con: sqlite3.Connection, path: Path) -> int:
     return version
 
 
-def _upgrade(
-    con: sqlite3.Connection, path: Path, version: int, data_dir: Path
-) -> None:
+def _upgrade(con: sqlite3.Connection, path: Path, version: int, data_dir: Path) -> None:
     """Bring the schema of the database from an older or the same version to SCHEMA_VERSION."""
     if version not in COMPATIBLE_VERSIONS:
         raise SchemaVersionError(
@@ -765,7 +779,9 @@ def _rebuild_target_ion(con: sqlite3.Connection) -> None:
             if name not in existing:
                 con.execute(f"ALTER TABLE target_ion ADD COLUMN {name} {sql_type}")
         copied = ", ".join(columns)
-        con.execute(f"INSERT INTO target_ion ({copied}) SELECT {copied} FROM target_ion_v5")
+        con.execute(
+            f"INSERT INTO target_ion ({copied}) SELECT {copied} FROM target_ion_v5"
+        )
         con.execute("DROP TABLE target_ion_v5")
         con.execute("COMMIT")
     except BaseException:

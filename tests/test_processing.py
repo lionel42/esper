@@ -939,3 +939,99 @@ def test_identification_step_alone(data_dir, tmp_path_factory, capsys):
     )
     assert main(["process", str(data_dir), "--steps", "identify"]) == 2
     assert "of suspect screening" in capsys.readouterr().err
+
+
+def test_outdated_runs_processed_again(data_dir, tmp_path_factory):
+    """Each part of the processing of a run records its inputs (esper.provenance): when
+    they change, esper process redoes the steps of those parts only; a run without a
+    record is not known to be outdated."""
+    from esper.libraries import Spectrum, write_jdx
+    from esper.process import process
+
+    peaksdb = tmp_path_factory.mktemp("peaksdb")
+    (peaksdb / "nist_db").mkdir()
+
+    def spectra(cf4_85: float) -> None:
+        for name, peaks in {
+            "CF4": [(69, 100), (85, cf4_85)],
+            "R85": [(85, 100), (31, 1)],
+        }.items():
+            write_jdx(
+                peaksdb / "nist_db" / f"{name}.jdx",
+                Spectrum.from_pairs(*zip(*peaks)),
+                title=name,
+            )
+
+    def config(extra: str = "") -> None:
+        (data_dir / "esper.yaml").write_text(
+            "instrument: gcwerks\nprocessing:\n  method: suspect\n"
+            f"  retention_index: false\n  suspect:\n    libraries: [nist_ei]\n"
+            f"    peaksdb: {peaksdb}\n{extra}"
+        )
+
+    spectra(45)
+    config()
+    process(data_dir)
+    con = db.connect(data_dir, readonly=True)
+    parts = [r[0] for r in con.execute("SELECT part FROM measurement_provenance")]
+    con.close()
+    assert sorted(parts) == ["detection", "fit", "identification"]
+    assert _nothing_done(process(data_dir))
+
+    # the rules: the identification again, alone
+    config("  rules:\n    noise_merge: false\n")
+    lines = []
+    process(data_dir, dry_run=True, report=lines.append)
+    assert lines[-1].endswith("identify (outdated: identification)")
+    summary = process(data_dir)
+    assert summary.identified == ["250101.0000.air.1"]
+    assert not summary.processed and not summary.fitted
+    assert _nothing_done(process(data_dir))
+    # a library spectrum changed: the same
+    spectra(40)
+    assert _nothing_done(process(data_dir, steps=["fit"]))  # not a step asked
+    assert process(data_dir).identified == ["250101.0000.air.1"]
+    # the detection: the peaks and their fit
+    config("  rules:\n    noise_merge: false\n  detection:\n    min_snr: 12\n")
+    summary = process(data_dir)
+    assert summary.processed == summary.fitted == ["250101.0000.air.1"]
+    # the libraries not readable (e.g. peaksdb not mounted): not known, nothing redone
+    peaksdb.rename(peaksdb.with_name("away"))
+    assert _nothing_done(process(data_dir))
+    peaksdb.with_name("away").rename(peaksdb)
+    # retention indices switched on: the identification again (and its RIs)
+    yaml = (data_dir / "esper.yaml").read_text()
+    (data_dir / "esper.yaml").write_text(
+        yaml.replace("retention_index: false", "retention_index: true")
+    )
+    lines = []
+    process(data_dir, dry_run=True, report=lines.append)
+    assert lines[-1].endswith("identify (outdated: identification)")
+    # a dry run checks the method as the run does
+    with pytest.raises(ProcessingConfigError, match="uses suspect"):
+        process(data_dir, dry_run=True, method="target")
+    # a run identified with another method: not identified alone (its peaks step)
+    con = db.connect(data_dir)
+    with con:
+        con.execute("UPDATE measurement SET identification = 'target'")
+    con.close()
+    lines = []
+    process(data_dir, steps=["identify"], dry_run=True, report=lines.append)
+    assert lines == ["runs to process: 0 (dry run)"]
+    con = db.connect(data_dir)
+    with con:
+        con.execute("UPDATE measurement SET identification = 'suspect'")
+    con.close()
+    # without a record: not known to be outdated
+    con = db.connect(data_dir)
+    with con:
+        con.execute("DELETE FROM measurement_provenance")
+    con.close()
+    config()
+    assert _nothing_done(process(data_dir))
+
+
+def _nothing_done(summary) -> bool:
+    return not (
+        summary.processed or summary.fitted or summary.identified or summary.indexed
+    )
