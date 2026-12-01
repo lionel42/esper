@@ -262,7 +262,9 @@ class _ChoiceSync(QObject):
         options.changed.connect(self.sync)
 
     def sync(self) -> None:
-        self.actions[getattr(self.options.settings.settings, self.name)].setChecked(True)
+        self.actions[getattr(self.options.settings.settings, self.name)].setChecked(
+            True
+        )
 
 
 class ChromatogramPanel(BasePanel):
@@ -334,9 +336,7 @@ class ChromatogramPanel(BasePanel):
         masses: list = []
         if "all" in checked:
             columns = self.data.chromatogram_columns(sel.measurement_id)
-            masses = sorted(
-                m for m in map(column_mass, columns) if m is not None
-            )
+            masses = sorted(m for m in map(column_mass, columns) if m is not None)
         elif "compound" in checked:
             masses = compound_masses
         else:
@@ -354,9 +354,13 @@ class ChromatogramPanel(BasePanel):
         masses.extend(self._masses_instead_of_main())
         # a unit mass: the masses measured for it (GCwerks), each its own curve
         measured = [
-            m for mass in masses for m in self.data.measured_masses(sel.measurement_id, mass)
+            m
+            for mass in masses
+            for m in self.data.measured_masses(sel.measurement_id, mass)
         ]
-        shown = set(self.data.measured_masses(sel.measurement_id, sel.mass)) | {sel.mass}
+        shown = set(self.data.measured_masses(sel.measurement_id, sel.mass)) | {
+            sel.mass
+        }
         return [m for m in dict.fromkeys(measured) if m not in shown]
 
     def _masses_instead_of_main(self) -> list:
@@ -465,7 +469,9 @@ class ChromatogramPanel(BasePanel):
         self.instead_of_main = self._masses_instead_of_main()
         instead = [c for c in overlays if c.mass in self.instead_of_main]
         curves = selected + overlays
-        show_legend = len(curves) > 1 and len(curves) - (not several) <= MAX_LEGEND_ENTRIES
+        show_legend = (
+            len(curves) > 1 and len(curves) - (not several) <= MAX_LEGEND_ENTRIES
+        )
 
         peaks = self.data.peaks(sel.measurement_id)
         for curve in curves:
@@ -513,7 +519,9 @@ class ChromatogramPanel(BasePanel):
             column = "tic" if mass is TIC else mass_column(mass)
             series = frame[column].dropna() if column in frame else None
             drawn = (
-                None if series is None else self.data.chromatograms.to_draw(mid, frame[column])
+                None
+                if series is None
+                else self.data.chromatograms.to_draw(mid, frame[column])
             )
         if series is None or series.empty:
             return None
@@ -656,7 +664,7 @@ class ChromatogramPanel(BasePanel):
             weight = "bold" if selected else "normal"
             label = centered_text(
                 f'<span style="color:{color}; font-weight:{weight}; font-size:8pt">'
-                f'{"<br>".join(lines)}</span>'
+                f"{'<br>'.join(lines)}</span>"
             )
             # centered below the apex drawn: of the fit when the fit is drawn
             x = p.fit_rt_s if fitted and np.isfinite(p.fit_rt_s) else rt[i]

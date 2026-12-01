@@ -127,7 +127,9 @@ def chromatogram_frame(chromatogram: Chromatogram) -> tuple[pd.DataFrame, list[s
         # the same mass in the same scans (so at the same times) twice
         before = values[ion.scans]
         measured = np.isfinite(before)
-        if measured.any() and not np.array_equal(before[measured], ion.values[measured]):
+        if measured.any() and not np.array_equal(
+            before[measured], ion.values[measured]
+        ):
             warnings.append(
                 f"mass {mass:g} measured twice in {int(measured.sum())} scans"
                 f" ({times[ion.scans[measured][0]]:.1f} s ...), last kept"

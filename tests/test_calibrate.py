@@ -18,15 +18,26 @@ from esper.cli.main import main
 NAME = "241007.0423.air.1"
 N_SCANS, N_BUFS, N_POINTS, S_PER_BIN = 600, 10, 9400, 0.2
 SIGMA_B, SIGMA_SLOPE, ALPHA = 0.5, 4e-5, 0.5
-CALIBRANTS = [("A", 28.0061), ("B", 43.9898), ("C", 68.9947), ("D", 99.9931),
-              ("E", 130.9915), ("F", 168.9883), ("G", 218.9851)]
+CALIBRANTS = [
+    ("A", 28.0061),
+    ("B", 43.9898),
+    ("C", 68.9947),
+    ("D", 99.9931),
+    ("E", 130.9915),
+    ("F", 168.9883),
+    ("G", 218.9851),
+]
 MZ = np.array([mz for _, mz in CALIBRANTS])
 WINDOWS = {"averaging": 30.0, "spacing": 15.0}
 
 
 def drift_params(rt):
     """True calibration (power mode) at rt: the tof indices shift by 0.8 over the run."""
-    return {"p1": 600.0, "p2": -200.0 + 0.8 * np.asarray(rt) / (N_SCANS * S_PER_BIN), "p3": 0.5}
+    return {
+        "p1": 600.0,
+        "p2": -200.0 + 0.8 * np.asarray(rt) / (N_SCANS * S_PER_BIN),
+        "p3": 0.5,
+    }
 
 
 def write_drift_h5(path, n_segments: int = 1):
@@ -86,7 +97,9 @@ def test_calibrate_drift(drift_result):
     # the masses are right at the end of the run, the h5 calibration is ~100 ppm off
     rt_end = cal.rt[-1]
     true_tof = mass_to_tof(MZ, drift_params(rt_end), "power")
-    h5 = twutils.h5_calibration(twutils.TofFile(result.calibration.metadata["source"]["file"]))
+    h5 = twutils.h5_calibration(
+        twutils.TofFile(result.calibration.metadata["source"]["file"])
+    )
     assert np.abs((h5.mz(rt_end, true_tof) - MZ) / MZ * 1e6).max() > 50
 
 
@@ -99,7 +112,10 @@ def test_calibrate_to_file(drift_file, drift_result):
     assert cal.source == str(path)
     np.testing.assert_array_equal(cal.params, drift_result.calibration.params)
     source = cal.metadata["source"]
-    assert source["file"] == str(drift_file.absolute()) and source["config"]["averaging"] == 30
+    assert (
+        source["file"] == str(drift_file.absolute())
+        and source["config"]["averaging"] == 30
+    )
     assert set(source["versions"]) == {"masscal", "peaxart", "twutils", "esper"}
     assert [c["mz"] for c in source["calibrants"]] == list(MZ)
     assert "h5 attributes" in source["initial"]
@@ -108,8 +124,12 @@ def test_calibrate_to_file(drift_file, drift_result):
 
 
 def test_calibrate_spikes(drift_file):
-    result = calibrate_run(drift_file, calibrants=[], spikes={60.0: CALIBRANTS, 500.0: CALIBRANTS})
-    assert list(result.windows["rt"]) == [60.0] and result.windows["ok"].all()  # 500 s: after the run
+    result = calibrate_run(
+        drift_file, calibrants=[], spikes={60.0: CALIBRANTS, 500.0: CALIBRANTS}
+    )
+    assert (
+        list(result.windows["rt"]) == [60.0] and result.windows["ok"].all()
+    )  # 500 s: after the run
     true_tof = mass_to_tof(MZ, drift_params(60.0), "power")
     assert np.abs((result.calibration.mz(60.0, true_tof) - MZ) / MZ * 1e6).max() < 0.5
 
@@ -130,7 +150,9 @@ def test_calibrate_yaml_and_initial(drift_file, tmp_path):
     result = calibrate_run(drift_file, path, **WINDOWS)
     assert result.calibration.metadata["source"]["initial"].endswith("(default)")
     assert result.windows["ok"].all()
-    initial = MassCalibration(mode="power", rt=[0.0], params=[[600.0, -200.2, 0.5]], source="mine")
+    initial = MassCalibration(
+        mode="power", rt=[0.0], params=[[600.0, -200.2, 0.5]], source="mine"
+    )
     result = calibrate_run(drift_file, path, initial=initial, **WINDOWS)
     assert result.calibration.metadata["source"]["initial"] == "mine"
 
@@ -151,12 +173,40 @@ def test_calibrate_arguments(drift_file, tmp_path):
 
 def test_cli(drift_file, tmp_path, capsys):
     out = tmp_path / "run.seg0_mc.json"
-    args = ["calibrate", str(drift_file), "--averaging", "60", "--spacing", "30", "-o", str(out)]
+    args = [
+        "calibrate",
+        str(drift_file),
+        "--averaging",
+        "60",
+        "--spacing",
+        "30",
+        "-o",
+        str(out),
+    ]
     assert main(args + ["--calibrant", *[f"{mz}" for mz in MZ]]) == 0
     assert "3/3 windows" in capsys.readouterr().out
-    assert len(MassCalibration.from_file(out).rt) == 3 and out.with_suffix(".peaks.csv").is_file()
-    assert main(["calibrate", str(drift_file), "--averaging", "60", "--output-dir", str(tmp_path / "cal"),
-                 "--no-peaks-csv", "--mode", "sqrt", "--calibrant", *[f"{mz}" for mz in MZ]]) == 0
+    assert (
+        len(MassCalibration.from_file(out).rt) == 3
+        and out.with_suffix(".peaks.csv").is_file()
+    )
+    assert (
+        main(
+            [
+                "calibrate",
+                str(drift_file),
+                "--averaging",
+                "60",
+                "--output-dir",
+                str(tmp_path / "cal"),
+                "--no-peaks-csv",
+                "--mode",
+                "sqrt",
+                "--calibrant",
+                *[f"{mz}" for mz in MZ],
+            ]
+        )
+        == 0
+    )
     written = tmp_path / "cal" / f"{NAME}.seg0_mc.json"
     assert MassCalibration.from_file(written).mode == "sqrt"
     assert not written.with_suffix(".peaks.csv").exists()
@@ -170,13 +220,48 @@ def test_cli_plot_calibration(drift_file, tmp_path, capsys):
 
     matplotlib.use("Agg")
     path = tmp_path / "run.EI_mc.json"
-    assert main(["calibrate", str(drift_file), "--averaging", "60", "--spacing", "30", "-o", str(path),
-                 "--no-peaks-csv", "--calibrant", *[f"{mz}" for mz in MZ]]) == 0
+    assert (
+        main(
+            [
+                "calibrate",
+                str(drift_file),
+                "--averaging",
+                "60",
+                "--spacing",
+                "30",
+                "-o",
+                str(path),
+                "--no-peaks-csv",
+                "--calibrant",
+                *[f"{mz}" for mz in MZ],
+            ]
+        )
+        == 0
+    )
     # without the peaks: the plots of the calibration only
     assert main(["plot-calibration", str(path)]) == 0
-    assert sorted(p.name for p in tmp_path.glob("*.png")) == ["run.EI_mc.drift.png", "run.EI_mc.parameters.png"]
-    assert main(["calibrate", str(drift_file), "--averaging", "60", "--spacing", "30", "-o", str(path),
-                 "--plots", "--calibrant", *[f"{mz}" for mz in MZ]]) == 0
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == [
+        "run.EI_mc.drift.png",
+        "run.EI_mc.parameters.png",
+    ]
+    assert (
+        main(
+            [
+                "calibrate",
+                str(drift_file),
+                "--averaging",
+                "60",
+                "--spacing",
+                "30",
+                "-o",
+                str(path),
+                "--plots",
+                "--calibrant",
+                *[f"{mz}" for mz in MZ],
+            ]
+        )
+        == 0
+    )
     assert len(list(tmp_path.glob("*.png"))) == 4
     assert main(["plot-calibration", str(path), "--plot", "residuals"]) == 0
     assert "run.EI_mc.residuals.png" in capsys.readouterr().out
@@ -195,7 +280,9 @@ real_data = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def real_result():
-    pytest.importorskip("alpinac.formula", reason="needs the alpinac of gitlabs/alpinac")
+    pytest.importorskip(
+        "alpinac.formula", reason="needs the alpinac of gitlabs/alpinac"
+    )
     return calibrate_run(RUN, PIPELINE_CALIBRANTS)
 
 
@@ -233,7 +320,11 @@ def test_real_against_legacy(real_result):
     assert np.median(diff) < 1.5 and np.median(diff[:, :2]) < 2
     assert diff[clear][:, 2:].max() < 4
     # the drift over the run is the same (~70 ppm at m/z 150)
-    np.testing.assert_allclose(np.ptp(cal.drift_ppm(150.0, rt)), np.ptp(legacy.drift_ppm(150.0, rt)), atol=5)
+    np.testing.assert_allclose(
+        np.ptp(cal.drift_ppm(150.0, rt)), np.ptp(legacy.drift_ppm(150.0, rt)), atol=5
+    )
     # peak shape (the legacy file has narrower high-mass peaks: there its fits of the
     # Re and PFTBA peaks stopped at the lower sigma bound)
-    np.testing.assert_allclose(cal.sigma([20000, 40000]), legacy.sigma([20000, 40000]), rtol=0.08)
+    np.testing.assert_allclose(
+        cal.sigma([20000, 40000]), legacy.sigma([20000, 40000]), rtol=0.08
+    )

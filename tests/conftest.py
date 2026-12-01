@@ -26,7 +26,13 @@ def pseudo_voigt(x, mu, sigma, alpha):
     return (1 - alpha) * gauss + alpha * lorentz
 
 
-def write_timing(f: h5py.File, buf_times: np.ndarray, period: float, unwritten: int = 0, attrs: bool = True):
+def write_timing(
+    f: h5py.File,
+    buf_times: np.ndarray,
+    period: float,
+    unwritten: int = 0,
+    attrs: bool = True,
+):
     """``TimingData`` (``unwritten`` last buffers at time 0) and the ``NbrWrites`` / ``NbrBufs`` attributes."""
     n_writes, n_bufs = buf_times.shape
     buf_times = buf_times.copy()
@@ -36,17 +42,29 @@ def write_timing(f: h5py.File, buf_times: np.ndarray, period: float, unwritten: 
     td.create_dataset("BufTimes", data=buf_times, chunks=(1, 1))
     td.attrs["BlockPeriod"] = np.array([period * 1e9])
     if attrs:  # complete writes only
-        f.attrs["NbrWrites"] = np.array([n_writes - int(np.ceil(unwritten / n_bufs))], dtype=np.int32)
+        f.attrs["NbrWrites"] = np.array(
+            [n_writes - int(np.ceil(unwritten / n_bufs))], dtype=np.int32
+        )
         f.attrs["NbrBufs"] = np.array([n_bufs], dtype=np.int32)
         f.attrs["NbrBlocks"] = np.array([1], dtype=np.int32)
 
 
 STEP_EMISSION, STEP_EJECTION = 20.0, (50.0, 70.0)  # s
-STEP_CHANNELS = ["FILAMENT_EMISSION monitor [mA]", "FILAMENT_EMISSION target [mA]", "QUADA_REXAMPL1 target [V]",
-                 "QUADA_REXMASSE1 target [Th]"]
+STEP_CHANNELS = [
+    "FILAMENT_EMISSION monitor [mA]",
+    "FILAMENT_EMISSION target [mA]",
+    "QUADA_REXAMPL1 target [V]",
+    "QUADA_REXMASSE1 target [Th]",
+]
 
 
-def write_h5(path, n_segments: int = 1, unwritten: int = 0, attrs: bool = True, steps: bool = False):
+def write_h5(
+    path,
+    n_segments: int = 1,
+    unwritten: int = 0,
+    attrs: bool = True,
+    steps: bool = False,
+):
     """Synthetic run. With ``steps``, the acquisition steps of the real runs: the emission target
     0.05 -> 0.5 mA at STEP_EMISSION (background x10), the ejection of m/z 100 during STEP_EJECTION
     (background / 50); logged in TPS2 0.4 s after they take effect."""
@@ -57,7 +75,9 @@ def write_h5(path, n_segments: int = 1, unwritten: int = 0, attrs: bool = True, 
     if steps:
         data[rt < STEP_EMISSION] /= 10
         ejected = (rt >= STEP_EJECTION[0]) & (rt < STEP_EJECTION[1])
-        window = (tof > mass_to_tof(99.5, CAL, "power")) & (tof < mass_to_tof(100.5, CAL, "power"))
+        window = (tof > mass_to_tof(99.5, CAL, "power")) & (
+            tof < mass_to_tof(100.5, CAL, "power")
+        )
         data[np.ix_(ejected, window)] /= 50
     chromato = np.exp(-((rt - RT_APEX) ** 2) / (2 * 1.5**2))
     for mz, height in PEAKS:
@@ -81,21 +101,34 @@ def write_h5(path, n_segments: int = 1, unwritten: int = 0, attrs: bool = True, 
             tps = np.zeros((len(rt), len(STEP_CHANNELS)))
             tps[:, 1] = np.where(logged < STEP_EMISSION, 0.05, 0.5)
             tps[:, 0] = tps[:, 1] * 0.98
-            tps[:, 2] = np.where((logged >= STEP_EJECTION[0]) & (logged < STEP_EJECTION[1]), 3.0, 0.0)
+            tps[:, 2] = np.where(
+                (logged >= STEP_EJECTION[0]) & (logged < STEP_EJECTION[1]), 3.0, 0.0
+            )
             tps[:, 3] = 97.0
             f.create_dataset("TPS2/TwData", data=tps.reshape(N_WRITES, N_BUFS, -1))
-            f.create_dataset("TPS2/TwInfo", data=np.array([c.encode() for c in STEP_CHANNELS], dtype="S256"))
+            f.create_dataset(
+                "TPS2/TwInfo",
+                data=np.array([c.encode() for c in STEP_CHANNELS], dtype="S256"),
+            )
     return path
 
 
 def write_mc(path, rts=(0.0, 400.0)):
     """Calibration file of the legacy alpinac, same calibration at every rt."""
-    lines = [f"{len(rts)}\tNumber of points, mass cal. vs RT", "2\tNumber of points, mass cal. u vs mass",
-             "2\tMass cal. mode", f"{SIGMA_SLOPE}\tPeak shape, sigma_slope vs TOF index",
-             f"{SIGMA_B}\tPeak shape, sigma_b vs TOF index", "8e-05\tPeak shape, sigma_slope vs mass",
-             "0.0015\tPeak shape, sigma_b vs mass", f"{ALPHA}\talpha, for tofidx Pseudo-Voigt fit",
-             f"{S_PER_BIN}\ts_per_bin"]
-    lines += [f"{int(rt / S_PER_BIN)}\t{CAL['p1']}\t{CAL['p2']}\t{CAL['p3']}" for rt in rts]
+    lines = [
+        f"{len(rts)}\tNumber of points, mass cal. vs RT",
+        "2\tNumber of points, mass cal. u vs mass",
+        "2\tMass cal. mode",
+        f"{SIGMA_SLOPE}\tPeak shape, sigma_slope vs TOF index",
+        f"{SIGMA_B}\tPeak shape, sigma_b vs TOF index",
+        "8e-05\tPeak shape, sigma_slope vs mass",
+        "0.0015\tPeak shape, sigma_b vs mass",
+        f"{ALPHA}\talpha, for tofidx Pseudo-Voigt fit",
+        f"{S_PER_BIN}\ts_per_bin",
+    ]
+    lines += [
+        f"{int(rt / S_PER_BIN)}\t{CAL['p1']}\t{CAL['p2']}\t{CAL['p3']}" for rt in rts
+    ]
     lines += ["68.9946609\t2.50", "130.9914672\t1.50"]
     path.write_text("\n".join(lines) + "\n")
     return path

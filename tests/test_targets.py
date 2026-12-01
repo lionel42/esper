@@ -48,7 +48,17 @@ def _substances(path):
         ("CFC-12", 200.0, "CCl2F2 ", "75-71-8", 6391, "R12", None, "CF2Cl+", 84.966),
         ("benzene", 300.0, "C6H6", "71-43-2", 241.0, None, "Benzol", "C6H6+", 78.047),
         (None, 250.0, None, None, None, None, None, None, None),  # no name: skipped
-        ("CFC-12", 999.0, "x", None, None, "ignored", None, None, None),  # again: ignored
+        (
+            "CFC-12",
+            999.0,
+            "x",
+            None,
+            None,
+            "ignored",
+            None,
+            None,
+            None,
+        ),  # again: ignored
         ("HFC-1234yf", 0.0, "C3H2F4", None, None, None, None, None, None),  # rt unknown
         ("octane", 400.0, "C8H18", None, None, None, None, None, None),
     ]
@@ -94,8 +104,15 @@ def test_load_excel_retention_index(tmp_path):
     targets = load_excel(_substances(tmp_path / "substances.xlsx"), refs)
     table = targets.table
     assert table.at["CFC-12", "formula"] == "CCl2F2"
-    assert pd.isna(table.at["HFC-1234yf", "rt_ref_s"]) and pd.isna(table.at["HFC-1234yf", "ri"])
+    assert pd.isna(table.at["HFC-1234yf", "rt_ref_s"]) and pd.isna(
+        table.at["HFC-1234yf", "ri"]
+    )
     # between and beyond the references (Kr 100 s: 25, CFC-12 200 s: 350): extrapolated
-    assert table.loc[["Kr", "CFC-12", "benzene", "octane"], "ri"].tolist() == [25, 350, 675, 1000]
+    assert table.loc[["Kr", "CFC-12", "benzene", "octane"], "ri"].tolist() == [
+        25,
+        350,
+        675,
+        1000,
+    ]
     assert targets.ions.set_index("name").loc["CFC-12", "mass"] == 85
     assert targets.aliases == {"R12": "CFC-12", "Benzol": "benzene"}

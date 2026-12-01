@@ -76,14 +76,18 @@ class TargetTablePanel(TablePanel):
             df["found"] = False
             # no run to place them in: any retention reference makes a target
             has_rts = [self.data.target_index.has_rts(t) for t in df.index]
-            df["is_target"] = df["ri"].notna() | pd.Series(has_rts, index=df.index, dtype=bool)
+            df["is_target"] = df["ri"].notna() | pd.Series(
+                has_rts, index=df.index, dtype=bool
+            )
             return df
         df["expected_rt"] = self.data.expected_target_rts(mid)
         # a target is expected somewhere: an rt in this run (GCwerks peakid, or from the
         # RI with the RI references of the run), or at least an RI (run without references)
         df["is_target"] = df["expected_rt"].notna() | df["ri"].notna()
         # the ions of the version of the measurement (GCwerks peakid)
-        df["ions"] = [", ".join(map(str, self.data.target_masses(mid, t))) for t in df.index]
+        df["ions"] = [
+            ", ".join(map(str, self.data.target_masses(mid, t))) for t in df.index
+        ]
         df["found"] = df.index.isin(self.data.targets_found(mid))
         return df
 
@@ -113,7 +117,11 @@ class TargetTablePanel(TablePanel):
     def _refit(self, measurement_id: int, target: str) -> None:
         """The fit override of a target (from its compound in the run if found)."""
         dialog = RefitDialog(
-            self.data, measurement_id, mass=self.selection.mass, parent=self, target=target
+            self.data,
+            measurement_id,
+            mass=self.selection.mass,
+            parent=self,
+            target=target,
         )
         dialog.exec()
         if dialog.saved:  # runs fitted again: their peaks and compounds read again

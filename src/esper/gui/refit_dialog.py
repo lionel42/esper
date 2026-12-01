@@ -133,15 +133,21 @@ TABLE_COLUMNS = [
     TableColumn("± h", "Uncertainty of the height", _get("fit_height_u")),
     TableColumn("area", "Area of the peak function [counts s]", _get("fit_area")),
     TableColumn("± area", "Uncertainty of the area", _get("fit_area_u")),
-    TableColumn("σ [s]", "Width (standard deviation of its Gaussian)", _get("fit_sigma_s", 2)),
+    TableColumn(
+        "σ [s]", "Width (standard deviation of its Gaussian)", _get("fit_sigma_s", 2)
+    ),
     TableColumn(
         "tail",
         "Tail parameter: EMG τ/σ; Pap-Papai a (0: Gaussian)",
         _get("fit_tailing", 2),
     ),
-    TableColumn("S/N", "Signal to noise (height over the limit of detection)", _get("fit_sn", 1)),
+    TableColumn(
+        "S/N", "Signal to noise (height over the limit of detection)", _get("fit_sn", 1)
+    ),
     TableColumn("baseline", "Background at the apex", _get("fit_baseline")),
-    TableColumn("slope /s", "Slope of the background at the apex", _get("fit_baseline_slope", 3)),
+    TableColumn(
+        "slope /s", "Slope of the background at the apex", _get("fit_baseline_slope", 3)
+    ),
     TableColumn(
         "background",
         "Background of the window: kept by the fit among those tried (preview);"
@@ -169,13 +175,21 @@ TABLE_COLUMNS = [
         "Fraction of the scans within 1 σ of the apex that are measured",
         _get("coverage", 2, preview_only=True),
     ),
-    TableColumn("points", "Points of the window fitted", _get("n_points", preview_only=True)),
+    TableColumn(
+        "points", "Points of the window fitted", _get("n_points", preview_only=True)
+    ),
     TableColumn(
         "override",
         "Fit override the stored peak was fitted with (none: the data directory's fit)",
-        lambda kind, p: ""
-        if kind == "preview"
-        else ("" if pd.isna(p.get("fit_override_id")) else f"#{int(p['fit_override_id'])}"),
+        lambda kind, p: (
+            ""
+            if kind == "preview"
+            else (
+                ""
+                if pd.isna(p.get("fit_override_id"))
+                else f"#{int(p['fit_override_id'])}"
+            )
+        ),
     ),
 ]
 
@@ -408,8 +422,12 @@ class RefitDialog(QDialog):
         layout.addRow(self.position_list)
         layout.addRow(_row(from_fit, remove, clear))
         layout.addRow(note)
-        layout.addRow("Peaks move by up to ±", _row(self.tolerance, self.default_tolerance))
-        layout.addRow("Number of peaks:", _row("min", self.min_peaks, "max", self.max_peaks))
+        layout.addRow(
+            "Peaks move by up to ±", _row(self.tolerance, self.default_tolerance)
+        )
+        layout.addRow(
+            "Number of peaks:", _row("min", self.min_peaks, "max", self.max_peaks)
+        )
         return box
 
     def _parameters_box(self) -> QGroupBox:
@@ -472,7 +490,9 @@ class RefitDialog(QDialog):
             check.setChecked(True)
         self.type_list = QListWidget()
         self.type_list.setMaximumHeight(90)
-        types = sorted(self.data.measurements["sample_type"].dropna().astype(str).unique())
+        types = sorted(
+            self.data.measurements["sample_type"].dropna().astype(str).unique()
+        )
         for sample_type in types:
             item = QListWidgetItem(sample_type)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -599,7 +619,9 @@ class RefitDialog(QDialog):
         return OverrideParams(
             peak_shape=self.shape.currentText(),
             backgrounds=tuple(
-                name for name, check in self.background_checks.items() if check.isChecked()
+                name
+                for name, check in self.background_checks.items()
+                if check.isChecked()
             )
             or ("constant",),
             sigma_range_s=(self.sigma_min.value(), self.sigma_max.value()),
@@ -650,7 +672,9 @@ class RefitDialog(QDialog):
         return [
             (int(mid), row["name"])
             for mid, row in runs.iterrows()
-            if any(o.applies(row["acq_datetime"], row["sample_type"]) for o in overrides)
+            if any(
+                o.applies(row["acq_datetime"], row["sample_type"]) for o in overrides
+            )
         ]
 
     # --- filling --------------------------------------------------------------------
@@ -678,8 +702,12 @@ class RefitDialog(QDialog):
             self.to_run.set_current(self._run_at(override.valid_to, after=False))
         for i in range(self.type_list.count()):
             item = self.type_list.item(i)
-            shown = override.sample_types is None or item.text() in override.sample_types
-            item.setCheckState(Qt.CheckState.Checked if shown else Qt.CheckState.Unchecked)
+            shown = (
+                override.sample_types is None or item.text() in override.sample_types
+            )
+            item.setCheckState(
+                Qt.CheckState.Checked if shown else Qt.CheckState.Unchecked
+            )
         self._update_count()
 
     def _default_window(self) -> tuple[float, float]:
@@ -995,7 +1023,9 @@ class RefitDialog(QDialog):
     def _fill_table(self, current: pd.DataFrame, preview: pd.DataFrame | None) -> None:
         rows = [("current", p) for _, p in current.sort_values("rt_s").iterrows()]
         if preview is not None:
-            rows += [("preview", p) for _, p in preview.sort_values("fit_rt_s").iterrows()]
+            rows += [
+                ("preview", p) for _, p in preview.sort_values("fit_rt_s").iterrows()
+            ]
         self.table.setRowCount(len(rows))
         for i, (kind, p) in enumerate(rows):
             for j, column in enumerate(TABLE_COLUMNS):
@@ -1034,7 +1064,11 @@ class RefitDialog(QDialog):
             QMessageBox.warning(self, "esper", "The window is empty.")
             return
         scope = self._scope()
-        if scope["valid_from"] and scope["valid_to"] and scope["valid_to"] < scope["valid_from"]:
+        if (
+            scope["valid_from"]
+            and scope["valid_to"]
+            and scope["valid_to"] < scope["valid_from"]
+        ):
             QMessageBox.warning(self, "esper", "The last run is before the first one.")
             return
         old = {m: self._existing(m) for m in masses}
@@ -1112,4 +1146,3 @@ class RefitDialog(QDialog):
         QMessageBox.information(self, "esper", message)
         self._extraction = None
         self._on_masses_changed()
-

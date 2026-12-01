@@ -105,6 +105,8 @@ FITTED_COLUMNS = ["peak_idx", *FIT_COLUMNS, "signal_height", "signal_prominence"
 
 def _given(value) -> bool:
     return isinstance(value, str) or (value is not None and np.isfinite(value))
+
+
 def peak_baseline(t: np.ndarray, peak) -> np.ndarray:
     """Background under a fitted peak (``fit_*`` columns of a peak row): ``fit_baseline`` at
     the apex, with its slope ``fit_baseline_slope`` (rows fitted before it: constant)."""
@@ -153,7 +155,9 @@ def _as_fitted(
     nearest extraction peak of the mass: it becomes a new peak (``fitted_peak_table``).
     """
     shape = (config or FIT_CONFIG).peak_shape
-    fitted = fitted.assign(shape=fitted.attrs.get("peak_shape", shape), override_id=np.nan)
+    fitted = fitted.assign(
+        shape=fitted.attrs.get("peak_shape", shape), override_id=np.nan
+    )
     out = fitted.rename(
         columns={v: k for k, v in FIT_COLUMNS.items()} | {"peak": "peak_idx"}
     )
@@ -342,6 +346,7 @@ def match_compounds(peaks: pd.DataFrame, shapes: pd.DataFrame) -> pd.Series:
 
 
 # --- peak table ---------------------------------------------------------------------
+
 
 class ExpectedTarget(NamedTuple):
     """A compound named by target search, as the fit sees it: the rt where the target is
@@ -928,7 +933,9 @@ def _insert_fit(
         f"UPDATE compound SET {assignments} WHERE measurement_id = ? AND compound_idx = ?",
         [
             (*row, mid, int(idx))
-            for idx, row in zip(db_rows.index, db_rows.itertuples(index=False, name=None))
+            for idx, row in zip(
+                db_rows.index, db_rows.itertuples(index=False, name=None)
+            )
         ],
     )
 
@@ -1053,7 +1060,9 @@ def fit_measurement(
     found = {}
     if target_search is not None and made:
         found = target_search.name(table, made, names, time)
-    made = sorted(set(table["compound_idx"].dropna().astype(int)) - set(compounds.index))
+    made = sorted(
+        set(table["compound_idx"].dropna().astype(int)) - set(compounds.index)
+    )
     _set_max_of_cmp(table, made)
     made_rows = (
         compound_summaries(table, pd.DataFrame(columns=COMPOUND_SUMMARY_COLUMNS), made)

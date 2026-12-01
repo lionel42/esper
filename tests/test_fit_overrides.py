@@ -41,16 +41,19 @@ def pap_papai_fit(monkeypatch):
 
 def test_params_json():
     params = OverrideParams(
-        backgrounds=("linear",), positions=(-1.5, 2.0), position_tolerance=0.0, min_peaks=2
+        backgrounds=("linear",),
+        positions=(-1.5, 2.0),
+        position_tolerance=0.0,
+        min_peaks=2,
     )
     assert OverrideParams.from_json(params.to_json()) == params
     assert params.keeps_all_peaks
     assert not OverrideParams().keeps_all_peaks
     # unknown keys (a later version) ignored; saved before the absolute widths: the
     # relative ones (as they were fitted)
-    assert OverrideParams.from_json('{"peak_shape": "emg", "new": 1}') == OverrideParams(
-        sigma_range_s=None
-    )
+    assert OverrideParams.from_json(
+        '{"peak_shape": "emg", "new": 1}'
+    ) == OverrideParams(sigma_range_s=None)
     assert OverrideParams.from_config(BASE).peak_shape == FIT_SHAPE
 
 
@@ -85,13 +88,17 @@ def _two_peaks():
 def test_fit_window_number_of_peaks():
     t, y = _two_peaks()
     # one start: at least 2 peaks, the second where the residual is largest
-    params = OverrideParams(peak_shape=FIT_SHAPE, backgrounds=("constant",), min_peaks=2)
+    params = OverrideParams(
+        peak_shape=FIT_SHAPE, backgrounds=("constant",), min_peaks=2
+    )
     fitted = fit_window(t, y, [E_RT], params, BASE)
     assert len(fitted) == 2
     assert sorted(fitted["rt"]) == pytest.approx([E_RT, E_RT + 5], abs=0.3)
     assert {"signal_height", "signal_prominence", "shape"} <= set(fitted.columns)
     # at most 1: one peak
-    params = OverrideParams(peak_shape=FIT_SHAPE, backgrounds=("constant",), max_peaks=1)
+    params = OverrideParams(
+        peak_shape=FIT_SHAPE, backgrounds=("constant",), max_peaks=1
+    )
     assert len(fit_window(t, y, [E_RT, E_RT + 5], params, BASE)) == 1
 
 
@@ -111,10 +118,15 @@ def test_fit_window_positions():
 
 def test_overrides_stored_and_applied(tmp_path):
     con = _measurement(tmp_path)
-    con.execute("UPDATE measurement SET acq_datetime = '2025-01-01 00:00:00',"
-                " sample_type = 'air', peak_source = 'esper'")
-    con.execute("UPDATE compound SET compound_name = 'E-target', rt_mean_s = ?"
-                " WHERE compound_idx = 4", (E_RT,))
+    con.execute(
+        "UPDATE measurement SET acq_datetime = '2025-01-01 00:00:00',"
+        " sample_type = 'air', peak_source = 'esper'"
+    )
+    con.execute(
+        "UPDATE compound SET compound_name = 'E-target', rt_mean_s = ?"
+        " WHERE compound_idx = 4",
+        (E_RT,),
+    )
     con.execute("INSERT INTO target (name, rt_ref_s) VALUES ('E-target', ?)", (E_RT,))
     con.commit()
     fit_measurement(con, 1, tmp_path, workers=1)
@@ -134,7 +146,10 @@ def test_overrides_stored_and_applied(tmp_path):
     (stored,) = read_overrides(con)
     assert stored.override_id == override_id and stored.params == override.params
     assert runs_covered(con, [stored]) == [(1, "m")]
-    assert runs_covered(con, [FitOverride("E-target", 31, -1, 1, sample_types=("std",))]) == []
+    assert (
+        runs_covered(con, [FitOverride("E-target", 31, -1, 1, sample_types=("std",))])
+        == []
+    )
     fit_measurement(con, 1, tmp_path, workers=1)
     on_31 = pd.read_sql("SELECT * FROM peak WHERE mass = 31", con)
     assert len(on_31) == 1
@@ -156,9 +171,11 @@ def test_override_without_reference_rt_not_applied(tmp_path):
     con.execute("INSERT INTO target (name) VALUES ('Absent')")
     save_override(con, FitOverride("Absent", 31, -10, 10, OverrideParams(max_peaks=1)))
     fit_measurement(con, 1, tmp_path, workers=1)
-    assert pd.read_sql("SELECT * FROM peak WHERE mass = 31", con)[
-        "fit_override_id"
-    ].isna().all()
+    assert (
+        pd.read_sql("SELECT * FROM peak WHERE mass = 31", con)["fit_override_id"]
+        .isna()
+        .all()
+    )
     assert db.SCHEMA_VERSION >= 11
     con.close()
 
@@ -206,11 +223,17 @@ def test_broad_peak_late_in_the_run():
     (x 5) too narrow for sigma 6 s; the absolute range of the override fits it."""
     t = np.arange(1440, 1560, DT)
     rng = np.random.default_rng(3)
-    y = 500 + 2e4 * np.exp(-((t - 1500) ** 2) / (2 * 6.0**2)) + rng.normal(0, 30, len(t))
+    y = (
+        500
+        + 2e4 * np.exp(-((t - 1500) ** 2) / (2 * 6.0**2))
+        + rng.normal(0, 30, len(t))
+    )
     absolute = OverrideParams(peak_shape=FIT_SHAPE, backgrounds=("constant",))
     fitted = fit_window(t, y, [1500.0], absolute, BASE)
     assert fitted["rt_sigma"].iloc[0] == pytest.approx(6.0, rel=0.1)
     assert fitted.attrs["start_sigma"] == pytest.approx(6.0, rel=0.15)
-    relative = OverrideParams(peak_shape=FIT_SHAPE, backgrounds=("constant",), sigma_range_s=None)
+    relative = OverrideParams(
+        peak_shape=FIT_SHAPE, backgrounds=("constant",), sigma_range_s=None
+    )
     capped = fit_window(t, y, [1500.0], relative, BASE)
     assert capped["rt_sigma"].iloc[0] < 5.0

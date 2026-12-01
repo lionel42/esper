@@ -67,9 +67,12 @@ CHROMATOGRAMS_VERSION = 1
 when a change of the code changes them."""
 
 
-def resolve_calibration(file: TofFile, segments: tuple[int, int],
-                        calibration: MassCalibration | str | PathLike | None = None,
-                        ionisation: Ionisation = "EI") -> MassCalibration:
+def resolve_calibration(
+    file: TofFile,
+    segments: tuple[int, int],
+    calibration: MassCalibration | str | PathLike | None = None,
+    ionisation: Ionisation = "EI",
+) -> MassCalibration:
     """The mass calibration of a run: ``calibration`` if one, read if a file, else found next to the h5
     file (``twutils.calibration_for``: ``esper calibrate``, then the legacy files of ``ionisation``)."""
     if isinstance(calibration, MassCalibration):
@@ -99,10 +102,18 @@ class UnitMassChromatograms:
 
     def default_path(self, output_dir: str | PathLike | None = None) -> Path:
         """``<run>.alpinac/<run>.unit_mass_chromatos.parquet`` (or in ``output_dir``)."""
-        directory = self.file.path.parent / f"{self.file.stem}.alpinac" if output_dir is None else Path(output_dir)
+        directory = (
+            self.file.path.parent / f"{self.file.stem}.alpinac"
+            if output_dir is None
+            else Path(output_dir)
+        )
         return directory / f"{self.file.stem}.{SUFFIX}"
 
-    def write(self, path: str | PathLike | None = None, output_dir: str | PathLike | None = None) -> Path:
+    def write(
+        self,
+        path: str | PathLike | None = None,
+        output_dir: str | PathLike | None = None,
+    ) -> Path:
         """Write the chromatograms (parquet), and the raw sums and baselines next to them if kept
         (``.raw.parquet``, ``.baseline.parquet``, see :func:`part_path`)."""
         path = self.default_path(output_dir) if path is None else Path(path)
@@ -149,22 +160,38 @@ def default_masses(file: TofFile, calibration: MassCalibration) -> list[int]:
     return list(range(max(1, int(round(first))), math.ceil(last)))
 
 
-def mz_point_bounds(calibration: MassCalibration, rt: np.ndarray, low: np.ndarray, high: np.ndarray) -> np.ndarray:
+def mz_point_bounds(
+    calibration: MassCalibration, rt: np.ndarray, low: np.ndarray, high: np.ndarray
+) -> np.ndarray:
     """(n_scans, n_windows, 2) point bounds [start, stop[ of the m/z windows ``low < m/z < high``, with
     the calibration at each rt."""
     rt = np.asarray(rt, dtype=float)[:, None]
-    start = calibration.tof(rt, np.asarray(low, dtype=float)[None, :])  # m/z(i) > low  <=>  i > start
-    stop = calibration.tof(rt, np.asarray(high, dtype=float)[None, :])  # m/z(i) < high  <=>  i < stop
-    return np.stack([np.floor(start).astype(int) + 1, np.ceil(stop).astype(int)], axis=-1)
+    start = calibration.tof(
+        rt, np.asarray(low, dtype=float)[None, :]
+    )  # m/z(i) > low  <=>  i > start
+    stop = calibration.tof(
+        rt, np.asarray(high, dtype=float)[None, :]
+    )  # m/z(i) < high  <=>  i < stop
+    return np.stack(
+        [np.floor(start).astype(int) + 1, np.ceil(stop).astype(int)], axis=-1
+    )
 
 
-def _drift_bounds(calibration: MassCalibration, rt: np.ndarray, masses: np.ndarray, d_m: float) -> np.ndarray:
+def _drift_bounds(
+    calibration: MassCalibration, rt: np.ndarray, masses: np.ndarray, d_m: float
+) -> np.ndarray:
     """(n_scans, n_masses, 2) point bounds of ``m - d_m < m/z < m + d_m`` with the calibration at each rt."""
     return mz_point_bounds(calibration, rt, masses - d_m, masses + d_m)
 
 
-def acquisition_cuts(file: TofFile, sums: np.ndarray, rt: np.ndarray, scans: slice, masses: Sequence[float],
-                     config: StepConfig | None = None) -> tuple[list[list[int]], dict]:
+def acquisition_cuts(
+    file: TofFile,
+    sums: np.ndarray,
+    rt: np.ndarray,
+    scans: slice,
+    masses: Sequence[float],
+    config: StepConfig | None = None,
+) -> tuple[list[list[int]], dict]:
     """Scan indices (in ``sums``) where the baseline of each mass is cut, from the changes in ``TPS2``
     (:func:`peaxart.step_cuts`: emission target changes, resonant ejection switches).
 
@@ -173,16 +200,28 @@ def acquisition_cuts(file: TofFile, sums: np.ndarray, rt: np.ndarray, scans: sli
         "rt" (logged switches, on and off), "masses" (cut)}, one per cluster]}.
     """
     config = config or StepConfig()
-    names = ([EMISSION_TARGET] if config.emission else []) + (list(EJECTION) if config.ejection else [])
+    names = ([EMISSION_TARGET] if config.emission else []) + (
+        list(EJECTION) if config.ejection else []
+    )
     if len(sums) < 2 or not names:
         return [[] for _ in range(sums.shape[1])], {"emission": [], "ejection": []}
     changes = file.tps2_changes(names, scans)
     if not changes:
-        logger.warning("%s: no change of %s in TPS2: baseline not cut", file.path.name, ", ".join(names))
+        logger.warning(
+            "%s: no change of %s in TPS2: baseline not cut",
+            file.path.name,
+            ", ".join(names),
+        )
     start = scans.start or 0
     steps = [scan - start for name, scan, _, _ in changes if name == EMISSION_TARGET]
-    switches = [(name, scan - start, old, new) for name, scan, old, new in changes if name in EJECTION]
-    cuts, summary = px.step_cuts(sums, rt, steps, switches, [float(m) for m in masses], config)
+    switches = [
+        (name, scan - start, old, new)
+        for name, scan, old, new in changes
+        if name in EJECTION
+    ]
+    cuts, summary = px.step_cuts(
+        sums, rt, steps, switches, [float(m) for m in masses], config
+    )
     return cuts, {"emission": summary["steps"], "ejection": summary["switches"]}
 
 
@@ -199,11 +238,20 @@ def baseline_cuts(raw: pd.DataFrame, info: dict) -> dict[str, list[float]]:
     steps = info.get("steps") or {}
     if not steps or raw.empty:
         return {}
-    config = StepConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in steps.get("config", {}).items()})
+    config = StepConfig(
+        **{
+            k: tuple(v) if isinstance(v, list) else v
+            for k, v in steps.get("config", {}).items()
+        }
+    )
     t = raw.index.to_numpy(dtype=float)
     n = len(t)
     dt = float(np.median(np.diff(t))) if n > 1 else 0.0
-    lo, hi = (round(config.search[0] / dt), round(config.search[1] / dt) + 1) if dt else (0, 1)
+    lo, hi = (
+        (round(config.search[0] / dt), round(config.search[1] / dt) + 1)
+        if dt
+        else (0, 1)
+    )
 
     def index_of(rt: float) -> int:
         return min(int(np.searchsorted(t, rt - 1e-6)), n - 1)
@@ -222,8 +270,14 @@ def baseline_cuts(raw: pd.DataFrame, info: dict) -> dict[str, list[float]]:
             if column not in raw:
                 continue
             y = raw[column].to_numpy(dtype=float)
-            cuts.setdefault(column, set()).update(px.step_index(y, k + lo, k + hi) for k in logged)
-    return {c: [float(t[k]) for k in sorted(ks) if 0 < k < n] for c, ks in cuts.items() if ks}
+            cuts.setdefault(column, set()).update(
+                px.step_index(y, k + lo, k + hi) for k in logged
+            )
+    return {
+        c: [float(t[k]) for k in sorted(ks) if 0 < k < n]
+        for c, ks in cuts.items()
+        if ks
+    }
 
 
 DEFAULT_STEPS = StepConfig()
@@ -266,7 +320,9 @@ def unit_mass_chromatograms(
     config = config or px.UnitMassConfig()
     if mass_axis not in ("drift", "end"):
         raise ValueError(f"mass_axis: 'drift' or 'end', not {mass_axis!r}")
-    masses = np.asarray(default_masses(file, calibration) if masses is None else masses, dtype=float)
+    masses = np.asarray(
+        default_masses(file, calibration) if masses is None else masses, dtype=float
+    )
 
     scans = file.scan_range(*file.rt_range(rt_start, rt_stop))
     if mass_axis == "end":
@@ -274,50 +330,100 @@ def unit_mass_chromatograms(
         bounds = px.mass_bounds(mz, masses, config.d_m)
         tof_start, tof_stop = int(bounds.min()), int(bounds.max())
     else:
-        edges = _drift_bounds(calibration, file.time_axis[scans], masses, config.d_m)  # all scans: cheap
-        tof_start, tof_stop = int(max(0, edges.min() - 2)), int(min(file.n_points, edges.max() + 2))
+        edges = _drift_bounds(
+            calibration, file.time_axis[scans], masses, config.d_m
+        )  # all scans: cheap
+        tof_start, tof_stop = (
+            int(max(0, edges.min() - 2)),
+            int(min(file.n_points, edges.max() + 2)),
+        )
 
     parts, rts = [], []
     with file.open():
-        for _, rt, data in file.iter_blocks(block, tof_start, tof_stop, segments, scans):
+        for _, rt, data in file.iter_blocks(
+            block, tof_start, tof_stop, segments, scans
+        ):
             if mass_axis == "end":
                 block_bounds = bounds - tof_start
             else:
-                block_bounds = _drift_bounds(calibration, rt, masses, config.d_m) - tof_start
+                block_bounds = (
+                    _drift_bounds(calibration, rt, masses, config.d_m) - tof_start
+                )
             parts.append(px.unit_mass_sums(data, block_bounds))
             rts.append(rt)
     sums = np.concatenate(parts) if parts else np.zeros((0, len(masses)))
     rt = np.concatenate(rts) if rts else np.zeros(0)
-    logger.info("%s: %d scans x %d masses summed in %.1f s", file.path.name, len(rt), len(masses),
-                time.perf_counter() - t0)
+    logger.info(
+        "%s: %d scans x %d masses summed in %.1f s",
+        file.path.name,
+        len(rt),
+        len(masses),
+        time.perf_counter() - t0,
+    )
 
     prefix = column_prefix(file, segments)
     columns = [f"{prefix}{m:g}" for m in masses]
     if config.baseline is None:
-        corrected, baseline, cuts, step_summary = sums.copy(), np.zeros_like(sums), None, {}
+        corrected, baseline, cuts, step_summary = (
+            sums.copy(),
+            np.zeros_like(sums),
+            None,
+            {},
+        )
     else:
-        cuts, step_summary = (acquisition_cuts(file, sums, rt, scans, masses, steps) if steps is not None
-                              else (None, {}))
-        corrected, baseline = px.remove_baseline(sums, config.baseline, return_baseline=True, cuts=cuts)
+        cuts, step_summary = (
+            acquisition_cuts(file, sums, rt, scans, masses, steps)
+            if steps is not None
+            else (None, {})
+        )
+        corrected, baseline = px.remove_baseline(
+            sums, config.baseline, return_baseline=True, cuts=cuts
+        )
 
     def frame(values, dtype=float):
-        table = pd.DataFrame(values.astype(dtype), index=pd.Index(rt, name="rt"), columns=columns)
+        table = pd.DataFrame(
+            values.astype(dtype), index=pd.Index(rt, name="rt"), columns=columns
+        )
         table[f"{prefix}tic"] = values.sum(axis=1).astype(dtype)
         return table
 
     chromatograms = frame(corrected)
     runtime = time.perf_counter() - t0
-    chromatograms.attrs[PROVENANCE] = json.dumps(_provenance(file, calibration, segments, mass_axis, config,
-                                                            (float(rt[0]), float(rt[-1])) if len(rt) else None,
-                                                            steps, step_summary))
+    chromatograms.attrs[PROVENANCE] = json.dumps(
+        _provenance(
+            file,
+            calibration,
+            segments,
+            mass_axis,
+            config,
+            (float(rt[0]), float(rt[-1])) if len(rt) else None,
+            steps,
+            step_summary,
+        )
+    )
     logger.info("%s: unit mass chromatograms in %.1f s", file.path.name, runtime)
-    return UnitMassChromatograms(chromatograms=chromatograms, raw=frame(sums, np.float32) if keep_raw else None,
-                                 baseline=frame(baseline, np.float32) if keep_raw else None, file=file,
-                                 calibration=calibration, segments=segments, runtime=runtime, steps=step_summary)
+    return UnitMassChromatograms(
+        chromatograms=chromatograms,
+        raw=frame(sums, np.float32) if keep_raw else None,
+        baseline=frame(baseline, np.float32) if keep_raw else None,
+        file=file,
+        calibration=calibration,
+        segments=segments,
+        runtime=runtime,
+        steps=step_summary,
+    )
 
 
-def _provenance(file: TofFile, calibration: MassCalibration, segments, mass_axis, config, rt_range,
-                steps, step_summary) -> dict:
+def _provenance(
+    file: TofFile,
+    calibration: MassCalibration,
+    segments,
+    mass_axis,
+    config,
+    rt_range,
+    steps,
+    step_summary,
+) -> dict:
     import masscal
     import twutils
 
@@ -332,8 +438,12 @@ def _provenance(file: TofFile, calibration: MassCalibration, segments, mass_axis
         "rt_range": rt_range,
         "config": asdict(config),
         "steps": None if steps is None else {"config": asdict(steps), **step_summary},
-        "versions": {"esper": esper.__version__, "twutils": twutils.__version__,
-                     "peaxart": px.__version__, "masscal": masscal.__version__},
+        "versions": {
+            "esper": esper.__version__,
+            "twutils": twutils.__version__,
+            "peaxart": px.__version__,
+            "masscal": masscal.__version__,
+        },
         "created": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
 
@@ -344,8 +454,12 @@ def provenance(chromatograms: pd.DataFrame) -> dict:
     return json.loads(text) if text else {}
 
 
-def chromatograms_to_file(file: TofFile | str | PathLike, output: str | PathLike | None = None,
-                          output_dir: str | PathLike | None = None, **kwargs) -> Path:
+def chromatograms_to_file(
+    file: TofFile | str | PathLike,
+    output: str | PathLike | None = None,
+    output_dir: str | PathLike | None = None,
+    **kwargs,
+) -> Path:
     """:func:`unit_mass_chromatograms` and write them (see :meth:`UnitMassChromatograms.write`)."""
     result = unit_mass_chromatograms(file, **kwargs)
     path = result.write(output, output_dir)

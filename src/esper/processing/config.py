@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 PROCESSING_KEY = "processing"
 
+
 class ProcessingConfigError(ValueError):
     """The ``processing:`` of an esper.yaml is not valid."""
 

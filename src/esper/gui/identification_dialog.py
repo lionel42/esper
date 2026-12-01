@@ -69,11 +69,7 @@ class IdentificationDialog(QDialog):
         if self.combo.count():
             self.combo.insertSeparator(self.combo.count())
         targets = data.targets.index.tolist()
-        expected = (
-            data.expected_target_rts(measurement_id)
-            if targets
-            else []
-        )
+        expected = data.expected_target_rts(measurement_id) if targets else []
         for target, rt in sorted(zip(targets, expected), key=lambda t: t[0].lower()):
             self.combo.addItem(
                 f"{target}  (expected rt {_format(rt, '{:.1f}')} s)", target

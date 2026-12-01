@@ -81,7 +81,9 @@ def calibrate_run(
 
     import esper
 
-    config = replace(config or CalibrationConfig(), **options)  # TypeError: unknown option
+    config = replace(
+        config or CalibrationConfig(), **options
+    )  # TypeError: unknown option
     file = file if isinstance(file, twutils.TofFile) else twutils.TofFile(file)
     segments = file.resolve_segments(segments)  # required with several segments
     if isinstance(calibrants, PathLike) or (
@@ -98,11 +100,17 @@ def calibrate_run(
 
     spiked = []
     for rt, cals in (spikes or {}).items():
-        scans = file.scan_range(rt - config.spike_duration / 2, rt + config.spike_duration / 2)
+        scans = file.scan_range(
+            rt - config.spike_duration / 2, rt + config.spike_duration / 2
+        )
         if scans.stop <= scans.start:
-            logger.warning("%s: spike at %g s outside the run: left out", file.path.name, rt)
+            logger.warning(
+                "%s: spike at %g s outside the run: left out", file.path.name, rt
+            )
             continue
-        spiked.append((float(rt), masscal.resolve_calibrants(cals, config.ionised), scans))
+        spiked.append(
+            (float(rt), masscal.resolve_calibrants(cals, config.ionised), scans)
+        )
     if not continuous and not spiked:
         raise ValueError(f"No calibrant for {file.path.name}")
 
@@ -114,14 +122,21 @@ def calibrate_run(
     else:
         windows = masscal.spike_windows([s[0] for s in spiked], config.spike_duration)
         ranges = np.zeros((0, 2), dtype=int)
-    spike_ranges = np.array([(s.start, s.stop) for _, _, s in spiked], dtype=int).reshape(-1, 2)
+    spike_ranges = np.array(
+        [(s.start, s.stop) for _, _, s in spiked], dtype=int
+    ).reshape(-1, 2)
     ranges = np.vstack([ranges, spike_ranges]).astype(int)
 
     mz = [m for _, m in continuous] + [m for _, cals, _ in spiked for _, m in cals]
-    columns = masscal.tof_columns(mz, initial, windows["rt"], file.n_points, config.mz_range)
+    columns = masscal.tof_columns(
+        mz, initial, windows["rt"], file.n_points, config.mz_range
+    )
     logger.info(
         "%s: %d calibrants, %d windows, %d spikes, %d tof indices",
-        file.path.name, len(continuous), len(windows) if continuous else 0, len(spiked),
+        file.path.name,
+        len(continuous),
+        len(windows) if continuous else 0,
+        len(spiked),
         len(columns),
     )
     sums = file.sum_spectra(ranges, columns, segments, block)
@@ -148,8 +163,11 @@ def calibrate_run(
     )
 
 
-def default_output(file, segments: tuple[int, int] | None = None,
-                   output_dir: str | PathLike | None = None) -> Path:
+def default_output(
+    file,
+    segments: tuple[int, int] | None = None,
+    output_dir: str | PathLike | None = None,
+) -> Path:
     """``<run>.alpinac/<run>.seg0_mc.json`` (``twutils.mc_path``), or its name in ``output_dir``."""
     import twutils
 
@@ -172,8 +190,10 @@ def calibrate_to_file(
     :return: the result and the path of the calibration file.
     """
     result = calibrate_run(file, **kwargs)
-    path = Path(output) if output is not None else default_output(
-        file, result.calibration.segments, output_dir
+    path = (
+        Path(output)
+        if output is not None
+        else default_output(file, result.calibration.segments, output_dir)
     )
     result.write(path, peaks_csv)
     logger.info("Written %s", path)

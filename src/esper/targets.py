@@ -37,7 +37,15 @@ TARGET_COLUMNS = [
 ]
 # Columns of Targets.ions (spectrum_ref: the reference spectrum the ion comes from,
 # None if from the target list; valid_from: from when the ions apply, None: always)
-ION_COLUMNS = ["name", "valid_from", "rank", "ion", "exact_mass", "mass", "spectrum_ref"]
+ION_COLUMNS = [
+    "name",
+    "valid_from",
+    "rank",
+    "ion",
+    "exact_mass",
+    "mass",
+    "spectrum_ref",
+]
 # Columns of Targets.rts: expected rt from valid_from on (rt_s None: not identified)
 RT_COLUMNS = ["name", "valid_from", "rt_s", "window_s"]
 

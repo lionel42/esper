@@ -20,7 +20,9 @@ def run(args: argparse.Namespace) -> int:
         from esper.gui.main_window import run as run_gui
     except ImportError as e:
         if e.name and e.name.split(".")[0] in ("PySide6", "pyqtgraph"):
-            raise SystemExit(f"esper gui needs {e.name.split('.')[0]}: pip install 'esper[gui]'") from None
+            raise SystemExit(
+                f"esper gui needs {e.name.split('.')[0]}: pip install 'esper[gui]'"
+            ) from None
         raise
 
     data_dir = args.data_dir or os.environ.get("ESPER_DATA_DIR")

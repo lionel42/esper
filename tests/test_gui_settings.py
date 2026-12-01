@@ -113,7 +113,10 @@ def test_chromatogram_info_from_json():
     shown = shown_items(loaded.chromatogram_info)
     assert "port" not in shown and "flatness" in shown
     assert {i.key for i in INFO_ITEMS if i.default} - {"port"} <= shown
-    assert Settings.from_json(json.dumps({"chromatogram_info": []})).chromatogram_info == {}
+    assert (
+        Settings.from_json(json.dumps({"chromatogram_info": []})).chromatogram_info
+        == {}
+    )
 
 
 def test_settings_dialog_chromatogram_info(app, manager):

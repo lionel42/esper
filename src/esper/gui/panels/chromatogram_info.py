@@ -68,9 +68,7 @@ INFO_ITEMS: tuple[InfoItem, ...] = (
         "target_window", TARGET, "id window", "Identification window (GCwerks peakid)"
     ),
     InfoItem("peak_rt", PEAK, "peak rt", "Apex rt (of the fit, ± 1σ)"),
-    InfoItem(
-        "peak_height", PEAK, "height", "Height (of the fit: above the baseline)"
-    ),
+    InfoItem("peak_height", PEAK, "height", "Height (of the fit: above the baseline)"),
     InfoItem("peak_area", PEAK, "area", "Area of the fit (± 1σ)"),
     InfoItem("peak_width", PEAK, "FWHM", "Width at half maximum of the extraction"),
     InfoItem("peak_shape", PEAK, "shape", "Fitted peak function and parameters"),
@@ -99,7 +97,9 @@ INFO_ITEMS: tuple[InfoItem, ...] = (
         "detection",
         "Peak detection and its baseline removal",
     ),
-    InfoItem("fit_config", PROCESSING, "fit", "Peak function and backgrounds of the fit"),
+    InfoItem(
+        "fit_config", PROCESSING, "fit", "Peak function and backgrounds of the fit"
+    ),
 )
 INFO_KEYS = {item.key: item for item in INFO_ITEMS}
 
@@ -312,8 +312,8 @@ def _peak_values(p, integration: Integration, fit_config) -> dict[str, str]:
         if _finite(override)
         else "none (fit of the data directory)"
     )
-    values["peak_source"] = "split by the fit" if p.get("source") == SOURCE_FIT else (
-        "extraction"
+    values["peak_source"] = (
+        "split by the fit" if p.get("source") == SOURCE_FIT else ("extraction")
     )
     if _finite(p.get("prominence")):
         values["prominence"] = f"{p.prominence:.0f}"

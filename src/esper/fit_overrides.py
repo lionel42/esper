@@ -260,7 +260,9 @@ def save_override(con: sqlite3.Connection, override: FitOverride) -> int:
 
 def delete_override(con: sqlite3.Connection, override_id: int) -> None:
     with con:
-        con.execute("DELETE FROM fit_override WHERE override_id = ?", (int(override_id),))
+        con.execute(
+            "DELETE FROM fit_override WHERE override_id = ?", (int(override_id),)
+        )
 
 
 def read_overrides(
@@ -488,9 +490,17 @@ def _recording():
     import peaxart.chromatogram as chromatogram
     import peaxart.rtfit as rtfit
 
-    record = {"series": [], "chromato": [], "n_least_squares": 0, "iterations": 0, "aborted": 0}
+    record = {
+        "series": [],
+        "chromato": [],
+        "n_least_squares": 0,
+        "iterations": 0,
+        "aborted": 0,
+    }
     names = ("fit", "fit_chromato")
-    if not all(hasattr(rtfit, n) for n in names) or not hasattr(chromatogram, "fit_series"):
+    if not all(hasattr(rtfit, n) for n in names) or not hasattr(
+        chromatogram, "fit_series"
+    ):
         yield record
         return
     original_fit, original_chromato = rtfit.fit, rtfit.fit_chromato
@@ -517,7 +527,11 @@ def _recording():
         record["series"] = out
         return out
 
-    rtfit.fit, rtfit.fit_chromato, chromatogram.fit_series = fit, fit_chromato, fit_series
+    rtfit.fit, rtfit.fit_chromato, chromatogram.fit_series = (
+        fit,
+        fit_chromato,
+        fit_series,
+    )
     try:
         yield record
     finally:
@@ -583,7 +597,11 @@ def fit_window(
 
     t, y = np.asarray(t, dtype=float), np.asarray(y, dtype=float)
     columns = [
-        *Fit.columns, "shape", "signal_height", "signal_prominence", *DIAGNOSTIC_COLUMNS
+        *Fit.columns,
+        "shape",
+        "signal_height",
+        "signal_prominence",
+        *DIAGNOSTIC_COLUMNS,
     ]
     if len(t) < 5:
         return pd.DataFrame(columns=columns)
@@ -738,7 +756,6 @@ def apply_overrides(
     out = pd.concat(parts, ignore_index=True)
     out.attrs = dict(fitted.attrs)
     return out
-
 
 
 def refit_runs(

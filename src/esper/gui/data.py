@@ -607,12 +607,18 @@ class EsperData:
         time = self.measurements.at[measurement_id, "acq_datetime"]
         return None if pd.isna(time) else time
 
-    def target_masses(self, measurement_id: int | None, target: str | None) -> list[int]:
+    def target_masses(
+        self, measurement_id: int | None, target: str | None
+    ) -> list[int]:
         """Expected unit masses of a target in a measurement (the version of its time; the
         latest without measurement), main ion first."""
-        return self.target_index.masses_at(target, self.measurement_time(measurement_id))
+        return self.target_index.masses_at(
+            target, self.measurement_time(measurement_id)
+        )
 
-    def target_window(self, measurement_id: int, target: str) -> tuple[float, float] | None:
+    def target_window(
+        self, measurement_id: int, target: str
+    ) -> tuple[float, float] | None:
         """(start, stop) of the identification window of the target in the measurement
         (GCwerks peakid), None if it has none."""
         found = self.target_index.rt_at(target, self.measurement_time(measurement_id))
@@ -627,7 +633,9 @@ class EsperData:
         if target not in self.targets.index:
             return None
         if self.target_index.has_rts(target):
-            found = self.target_index.rt_at(target, self.measurement_time(measurement_id))
+            found = self.target_index.rt_at(
+                target, self.measurement_time(measurement_id)
+            )
             return None if found is None else found[0]
         rt = float(
             self.expected_rts(measurement_id, [self.targets.at[target, "ri"]])[0]
@@ -781,7 +789,9 @@ class EsperData:
         if not frames:
             return self._with_measurement(pd.DataFrame({"measurement_id": []}))
         joined = pd.concat(frames, axis=1, join="outer")
-        return self._with_measurement(joined.rename_axis("measurement_id").reset_index())
+        return self._with_measurement(
+            joined.rename_axis("measurement_id").reset_index()
+        )
 
     def _peak_summaries(
         self, candidates: list[str], where: str, target: str | None
@@ -945,7 +955,9 @@ class EsperData:
             measurement_id, "tic" if mass is TIC else mass_column(mass)
         )
 
-    def chromatogram_drawn(self, measurement_id: int, mass: int | None) -> pd.Series | None:
+    def chromatogram_drawn(
+        self, measurement_id: int, mass: int | None
+    ) -> pd.Series | None:
         """``chromatogram`` to draw: one NaN in each gap where the mass was not measured
         (``chromatogram_store.with_breaks``)."""
         return self.chromatograms.drawn(

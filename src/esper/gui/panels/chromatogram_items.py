@@ -87,7 +87,15 @@ def integration_marks(start, stop, y_start, y_stop, rt, y_base, y_apex, color) -
 def fit_integration_items(t: np.ndarray, peaks) -> list:
     """Outline, bases, baseline and apex line of the fitted peaks of one mass."""
     items = []
-    starts, stops, start_bases, stop_bases, bases, rts, tops = [], [], [], [], [], [], []
+    starts, stops, start_bases, stop_bases, bases, rts, tops = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+    )
     for p, part, shape in fitted_shapes(t, peaks, FIT_BASE_FRACTION):
         base = peak_baseline(t[part], p)
         starts.append(t[part][0])

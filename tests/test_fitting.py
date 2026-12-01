@@ -82,6 +82,8 @@ def peak(t: np.ndarray, height: float, rt: float) -> np.ndarray:
     """A peak of apex ``height`` at ``rt`` (s)."""
     amplitude, location = _amplitude(height, rt)
     return SHAPE.value(t, amplitude, location, SIGMA, TAILING)
+
+
 @pytest.fixture(autouse=True, scope="module")
 def pap_papai_fit():
     """The synthetic peaks are Pap-Papai peaks (``SHAPE``): fitted with that function (the default,
@@ -92,7 +94,9 @@ def pap_papai_fit():
     from esper import fitting
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(fitting, "FIT_CONFIG", px.ChromatogramFitConfig(peak_shape=FIT_SHAPE))
+        mp.setattr(
+            fitting, "FIT_CONFIG", px.ChromatogramFitConfig(peak_shape=FIT_SHAPE)
+        )
         yield
 
 
@@ -382,8 +386,9 @@ def test_fit_measurement(tmp_path):
     pd.testing.assert_frame_equal(again[columns], stored[columns])
     # the compounds made by the fit made again, not added to those of the first fit
     pd.testing.assert_frame_equal(
-        pd.read_sql("SELECT * FROM compound", con, index_col="compound_idx")
-        .sort_index(),
+        pd.read_sql(
+            "SELECT * FROM compound", con, index_col="compound_idx"
+        ).sort_index(),
         compounds,
     )
     assert (
@@ -523,9 +528,13 @@ def test_peak_baseline():
     """The background under a fitted peak: its value at the apex and its slope (constant
     for rows fitted before the slope was stored)."""
     t = np.array([10.0, 20.0, 30.0])
-    row = pd.Series({"fit_rt_s": 20.0, "fit_baseline": 100.0, "fit_baseline_slope": -2.0})
+    row = pd.Series(
+        {"fit_rt_s": 20.0, "fit_baseline": 100.0, "fit_baseline_slope": -2.0}
+    )
     np.testing.assert_allclose(peak_baseline(t, row), [120.0, 100.0, 80.0])
-    old = pd.Series({"fit_rt_s": 20.0, "fit_baseline": 100.0, "fit_baseline_slope": np.nan})
+    old = pd.Series(
+        {"fit_rt_s": 20.0, "fit_baseline": 100.0, "fit_baseline_slope": np.nan}
+    )
     np.testing.assert_allclose(peak_baseline(t, old), 100.0)
 
 
@@ -580,7 +589,9 @@ def test_compounds_made_by_the_fit_named_by_target_search(tmp_path):
     # Identified by target search: E is the target "E-target"; "Other" is a target
     # on m/z 31 at 145 s, which the detection did not see (one peak with E)
     con.execute("UPDATE measurement SET identification = 'target'")
-    con.execute("UPDATE compound SET compound_name = 'E-target' WHERE compound_idx = ?", (E,))
+    con.execute(
+        "UPDATE compound SET compound_name = 'E-target' WHERE compound_idx = ?", (E,)
+    )
     con.executemany(
         "INSERT INTO target (name, rt_ref_s) VALUES (?, ?)",
         [("E-target", T0 + 140.0), ("Other", T0 + 145.0)],

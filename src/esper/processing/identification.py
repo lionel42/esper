@@ -331,7 +331,9 @@ def retention_indices(
     compounds["is_ref_ri"] = 0
     if candidates is not None:
         candidates = candidates.copy()
-        target_ri = targets.table["ri"] if targets is not None else pd.Series(dtype=float)
+        target_ri = (
+            targets.table["ri"] if targets is not None else pd.Series(dtype=float)
+        )
 
         def ri_of_name(name):
             target = targets.target_of(name) if targets is not None else None
@@ -344,7 +346,9 @@ def retention_indices(
         )
         candidates["score_combined"] = [
             combined_score(score, diff)
-            for score, diff in zip(candidates["score"], candidates["ri_diff"], strict=True)
+            for score, diff in zip(
+                candidates["score"], candidates["ri_diff"], strict=True
+            )
         ]
         # the best combined score of each compound (the first in the spectral order)
         order = candidates.sort_values(
@@ -359,7 +363,9 @@ def retention_indices(
             & (chosen["ri_diff"].abs() < suspect.max_ri_diff)
         ).astype(int)
     for ref in found.itertuples():
-        compounds.loc[ref.compound_idx, ["compound_name", "valid_candidate", "is_ref_ri"]] = (
+        compounds.loc[
+            ref.compound_idx, ["compound_name", "valid_candidate", "is_ref_ri"]
+        ] = (
             ref.name,
             1,
             1,

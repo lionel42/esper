@@ -57,11 +57,17 @@ FIT_VARIABLES = {
 
 def chromatogram_masses(chromatograms: pd.DataFrame) -> list[str]:
     """The columns of the unit masses (``"2"`` ... ``"300"``; not ``tic``)."""
-    return [c for c in chromatograms.columns if c != "tic" and not str(c).endswith(":tic")]
+    return [
+        c for c in chromatograms.columns if c != "tic" and not str(c).endswith(":tic")
+    ]
 
 
-def legacy_dataset(chromatograms: pd.DataFrame, rt_start: float = 0.0, rt_stopp: float | None = None,
-                   config: px.LegacyDeconvolutionConfig | None = None) -> xr.Dataset:
+def legacy_dataset(
+    chromatograms: pd.DataFrame,
+    rt_start: float = 0.0,
+    rt_stopp: float | None = None,
+    config: px.LegacyDeconvolutionConfig | None = None,
+) -> xr.Dataset:
     """Peaks and compounds of the legacy extraction (:func:`peaxart.legacy_deconvolution`), as the
     legacy ``run_extraction_pipeline`` dataset.
 
@@ -72,16 +78,22 @@ def legacy_dataset(chromatograms: pd.DataFrame, rt_start: float = 0.0, rt_stopp:
     columns = chromatogram_masses(chromatograms)
     masses = [int(c) if float(c).is_integer() else float(c) for c in columns]
     rt = chromatograms.index.to_numpy(dtype=float)
-    compounds, peaks = px.legacy_deconvolution(chromatograms[columns].to_numpy(), rt, masses, config)
+    compounds, peaks = px.legacy_deconvolution(
+        chromatograms[columns].to_numpy(), rt, masses, config
+    )
     peaks = peaks.rename(columns={"mass": "mass_of_peak"})
     return xr.Dataset(
         {col: ("peak", peaks[col].to_numpy()) for col in peaks.columns}
-        | {"_".join(col): ("compound", compounds[col].to_numpy()) for col in compounds.columns},
+        | {
+            "_".join(col): ("compound", compounds[col].to_numpy())
+            for col in compounds.columns
+        },
         coords={"peak": peaks.index.to_numpy(), "compound": compounds.index.to_numpy()},
-        attrs={"rt_start": float(rt_start), "rt_stopp": float(rt[-1] if rt_stopp is None else rt_stopp)},
+        attrs={
+            "rt_start": float(rt_start),
+            "rt_stopp": float(rt[-1] if rt_stopp is None else rt_stopp),
+        },
     )
-
-
 
 
 # --- fit of the chromatograms ------------------------------------------------------------
@@ -130,8 +142,13 @@ def fit_chromatograms(
     return [_fit_task(a) for a in args]
 
 
-def fit_dataset(ds: xr.Dataset, chromatograms: pd.DataFrame, config: px.ChromatogramFitConfig | None = None,
-                workers: int | None = None, pool: Executor | None = None) -> xr.Dataset:
+def fit_dataset(
+    ds: xr.Dataset,
+    chromatograms: pd.DataFrame,
+    config: px.ChromatogramFitConfig | None = None,
+    workers: int | None = None,
+    pool: Executor | None = None,
+) -> xr.Dataset:
     """Add the fit of the detected peaks (``legacy_dataset``) to the dataset, on the dimension ``fit``.
 
     The peak function is ``config.peak_shape`` (default EMG): ``fit_rt`` / ``fit_height`` are its apex,
@@ -147,42 +164,88 @@ def fit_dataset(ds: xr.Dataset, chromatograms: pd.DataFrame, config: px.Chromato
     :param chromatograms: the chromatograms the peaks were detected in (columns as ``mass_of_peak``).
     """
     config = config or FIT_CONFIG
-    peaks = pd.DataFrame({
-        "mass": ds["mass_of_peak"].values, "rt": ds["peak_rt"].values, "start": ds["start_ip"].values,
-        "stop": ds["stopp_ip"].values,
-    }, index=ds["peak"].values)
+    peaks = pd.DataFrame(
+        {
+            "mass": ds["mass_of_peak"].values,
+            "rt": ds["peak_rt"].values,
+            "start": ds["start_ip"].values,
+            "stop": ds["stopp_ip"].values,
+        },
+        index=ds["peak"].values,
+    )
     t = chromatograms.index.to_numpy(dtype=float)
     by_mass = {f"{mass:g}": group for mass, group in peaks.groupby("mass")}
     empty = peaks.iloc[:0]
-    groups = [(column, by_mass.get(str(column), empty)) for column in chromatogram_masses(chromatograms)]
+    groups = [
+        (column, by_mass.get(str(column), empty))
+        for column in chromatogram_masses(chromatograms)
+    ]
     groups.sort(key=lambda g: -len(g[1]))  # largest first, for the load balance
-    tasks = [(chromatograms[column].to_numpy(dtype=float), g["rt"].to_numpy(), g["start"].to_numpy(),
-              g["stop"].to_numpy()) for column, g in groups]
+    tasks = [
+        (
+            chromatograms[column].to_numpy(dtype=float),
+            g["rt"].to_numpy(),
+            g["start"].to_numpy(),
+            g["stop"].to_numpy(),
+        )
+        for column, g in groups
+    ]
     results = fit_chromatograms(t, tasks, config, workers, pool)
     parts = []
     for (column, group), fitted in zip(groups, results, strict=True):
         if len(fitted):
             index = fitted["peak"].to_numpy(dtype=int)
-            peak = np.where(index >= 0, group.index.to_numpy()[np.maximum(index, 0)] if len(group) else -1, -1)
+            peak = np.where(
+                index >= 0,
+                group.index.to_numpy()[np.maximum(index, 0)] if len(group) else -1,
+                -1,
+            )
             parts.append(fitted.assign(peak=peak, mass=float(column)))
-    fitted = (pd.concat(parts, ignore_index=True) if parts
-              else pd.DataFrame(columns=["peak", "mass", "added", *FIT_VARIABLES.values()]))
+    fitted = (
+        pd.concat(parts, ignore_index=True)
+        if parts
+        else pd.DataFrame(columns=["peak", "mass", "added", *FIT_VARIABLES.values()])
+    )
     fitted = fitted.sort_values(["mass", "rt"], ignore_index=True)
-    out = ds.drop_vars([v for v in ("fit_peak", "fit_mass", "fit_added", *FIT_VARIABLES) if v in ds],
-                       errors="ignore")
+    out = ds.drop_vars(
+        [v for v in ("fit_peak", "fit_mass", "fit_added", *FIT_VARIABLES) if v in ds],
+        errors="ignore",
+    )
     if "fit" in out.dims:
         out = out.drop_dims("fit")
     masses = fitted["mass"].to_numpy(dtype=float)
     out = out.assign(
-        {"fit_mass": ("fit", masses.astype(np.int64) if np.all(masses == np.round(masses)) else masses),
-         "fit_peak": ("fit", fitted["peak"].to_numpy(dtype=np.int64)),
-         "fit_added": ("fit", fitted["added"].to_numpy(dtype=bool))}
-        | {name: ("fit", fitted[column].to_numpy(dtype=float)) for name, column in FIT_VARIABLES.items()})
+        {
+            "fit_mass": (
+                "fit",
+                masses.astype(np.int64)
+                if np.all(masses == np.round(masses))
+                else masses,
+            ),
+            "fit_peak": ("fit", fitted["peak"].to_numpy(dtype=np.int64)),
+            "fit_added": ("fit", fitted["added"].to_numpy(dtype=bool)),
+        }
+        | {
+            name: ("fit", fitted[column].to_numpy(dtype=float))
+            for name, column in FIT_VARIABLES.items()
+        }
+    )
     out.attrs["fit_config"] = json.dumps(asdict(config))
-    out.attrs["fit_n_warnings"] = int(sum(r.attrs.get("n_warnings", 0) for r in results))
-    out.attrs["fit_n_added_seeds"] = int(sum(r.attrs.get("n_added_seeds", 0) for r in results))
+    out.attrs["fit_n_warnings"] = int(
+        sum(r.attrs.get("n_warnings", 0) for r in results)
+    )
+    out.attrs["fit_n_added_seeds"] = int(
+        sum(r.attrs.get("n_added_seeds", 0) for r in results)
+    )
     return out
 
 
-__all__ = ["FIT_CONFIG", "FIT_VARIABLES", "chromatogram_masses", "fit_chromatograms", "fit_dataset", "fit_pool",
-           "legacy_dataset"]
+__all__ = [
+    "FIT_CONFIG",
+    "FIT_VARIABLES",
+    "chromatogram_masses",
+    "fit_chromatograms",
+    "fit_dataset",
+    "fit_pool",
+    "legacy_dataset",
+]
