@@ -255,6 +255,10 @@ class TablePanel(BasePanel):
         )
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.selectionModel().selectionChanged.connect(self._on_rows_selected)
+        # Sorting moves the rows: keep the selected one in view
+        self.proxy.layoutChanged.connect(
+            lambda *_: QTimer.singleShot(0, self._scroll_to_current)
+        )
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
         if any(c.stretch for c in self.columns):
@@ -403,6 +407,11 @@ class TablePanel(BasePanel):
         else:
             selection.clearSelection()
         self._updating = False
+
+    def _scroll_to_current(self) -> None:
+        index = self.table.selectionModel().currentIndex()
+        if index.isValid():
+            self.table.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)
 
     def _on_rows_selected(self, *_) -> None:
         """Rows chosen by the user (click, ctrl/shift click or arrow keys)."""
