@@ -19,6 +19,7 @@ import sys
 from esper.cli import (
     calibrate,
     chromatograms,
+    gcwerks_chromatograms,
     gui,
     info,
     install,
@@ -40,6 +41,7 @@ COMMANDS: list[Command] = [
     calibrate.COMMAND,
     plot_calibration.COMMAND,
     chromatograms.COMMAND,
+    gcwerks_chromatograms.COMMAND,
     install.COMMAND,
 ]
 """The commands, in the order of ``esper --help``."""

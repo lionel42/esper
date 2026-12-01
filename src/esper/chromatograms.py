@@ -136,12 +136,18 @@ def default_masses(file: TofFile, calibration: MassCalibration) -> list[int]:
     return list(range(max(1, int(round(first))), math.ceil(last)))
 
 
+def mz_point_bounds(calibration: MassCalibration, rt: np.ndarray, low: np.ndarray, high: np.ndarray) -> np.ndarray:
+    """(n_scans, n_windows, 2) point bounds [start, stop[ of the m/z windows ``low < m/z < high``, with
+    the calibration at each rt."""
+    rt = np.asarray(rt, dtype=float)[:, None]
+    start = calibration.tof(rt, np.asarray(low, dtype=float)[None, :])  # m/z(i) > low  <=>  i > start
+    stop = calibration.tof(rt, np.asarray(high, dtype=float)[None, :])  # m/z(i) < high  <=>  i < stop
+    return np.stack([np.floor(start).astype(int) + 1, np.ceil(stop).astype(int)], axis=-1)
+
+
 def _drift_bounds(calibration: MassCalibration, rt: np.ndarray, masses: np.ndarray, d_m: float) -> np.ndarray:
     """(n_scans, n_masses, 2) point bounds of ``m - d_m < m/z < m + d_m`` with the calibration at each rt."""
-    rt = np.asarray(rt, dtype=float)[:, None]
-    low = calibration.tof(rt, masses[None, :] - d_m)  # m/z(i) > m - d_m  <=>  i > low
-    high = calibration.tof(rt, masses[None, :] + d_m)  # m/z(i) < m + d_m  <=>  i < high
-    return np.stack([np.floor(low).astype(int) + 1, np.ceil(high).astype(int)], axis=-1)
+    return mz_point_bounds(calibration, rt, masses - d_m, masses + d_m)
 
 
 def acquisition_cuts(file: TofFile, sums: np.ndarray, rt: np.ndarray, scans: slice, masses: Sequence[float],
