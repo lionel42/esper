@@ -2,10 +2,10 @@
 
 usage: python pick_run.py [--date yymmdd|today] [--type air]
 
-Prints the newest run of that type that has both pipeline.nc and the
-unit-mass parquet and is not yet listed in runs.csv (findings log). With
---date, only runs of that day are considered. Runs still being processed
-(no pipeline.nc yet) are skipped. Exits with status 1 if there is none.
+Prints the name of the newest run of that type in the esper data directory that esper has
+processed (its identification is done) and that is not yet listed in runs.csv (findings log).
+With --date, only runs of that day are considered. Runs esper update has not finished yet are
+not in the database, or not identified, and are skipped. Exits with status 1 if there is none.
 """
 
 import argparse
@@ -34,22 +34,18 @@ if runs_csv.exists():
     }
 
 day = dt.date.today().strftime("%y%m%d") if args.date == "today" else args.date
+r = C.runs()
+r = r[
+    (r.sample_type == args.type)
+    & r.identified.astype(bool)
+    & r.chromatogram_file.notna()
+]
+r = r[~r.name.isin(done)]
 if day:
-    years = [2000 + int(day[:2])]
-else:
-    # also look in last year's folder (January)
-    y = dt.date.today().year
-    years = [y, y - 1]
-
-for year in years:
-    for d in sorted(
-        (C.TOF_ROOT / str(year)).glob(f"*.{args.type}.*.alpinac"), reverse=True
-    ):
-        name = d.name.removesuffix(".alpinac")
-        if day and not name.startswith(day):
-            continue
-        nc, parquet = C.run_files(d)
-        if name not in done and nc.exists() and parquet.exists():
-            print(d)
-            sys.exit(0)
-sys.exit(f"no un-analysed {args.type} run found" + (f" for {day}" if day else ""))
+    r = r[r.name.str.startswith(day)]
+if r.empty:
+    sys.exit(
+        f"no un-analysed {args.type} run processed by esper in {C.DATA_DIR}"
+        + (f" for {day}" if day else "")
+    )
+print(r.name.iloc[-1])

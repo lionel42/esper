@@ -8,7 +8,8 @@ export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 SKILL_SRC="$REPO/skills/alpinac-unknowns"
 SKILL_LINK="$HOME/.claude/skills/alpinac-unknowns"
-export TOF_DATA="${TOF_DATA:-/media/Shuttle/TOF-Data}"
+export ESPER_DATA_DIR="${ESPER_DATA_DIR:-/media/Shuttle/TOF-Data/esper}"
+PYTHON="${PYTHON:-/home/coli/envs/tof-refactor/bin/python}"
 export SHARED="${SHARED:-/shared}"
 export ALPINAC_UNKNOWNS_DIR="${ALPINAC_UNKNOWNS_DIR:-$HOME/.local/share/alpinac/unknowns}"
 STATE="$ALPINAC_UNKNOWNS_DIR"
@@ -32,6 +33,7 @@ fi
 mkdir -p "$LOGDIR" "$STATE/reports" "$WORK"
 [ -f "$STATE/runs.csv" ] || echo "run,analysed_on,top,n_flagged,n_new_findings,report" > "$STATE/runs.csv"
 [ -f "$STATE/findings.md" ] || printf '# alpinac-unknowns: findings log\n\n## Open issues\n\n## Library / sheet issues\n\n## Settled\n\n## Unexplained\n' > "$STATE/findings.md"
+[ -f "$STATE/processing_issues.md" ] || printf '# Processing problems\n\nSuspected bugs of the processing software, one hand-off each (skill alpinac-unknowns, step 6).\n' > "$STATE/processing_issues.md"
 
 # One run at a time; record skipped runs instead of exiting silently
 exec 9>"$STATE/.lock"
@@ -50,7 +52,7 @@ export PYTHONPATH="$SKILL_SRC/scripts"
 # log / reports / the skill's own SKILL.md (Known pitfalls). Note that python itself can run
 # anything, so this guards against accidental shell commands, it is not a sandbox.
 ALLOWED=(
-  "Bash(/shared/pyenv/bin/python:*)"
+  "Bash($PYTHON:*)"
   "Bash(ls:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(grep:*)" "Bash(wc:*)" "Bash(date:*)"
   "Read" "Glob" "Grep" "Skill"
   "Edit(/$STATE/**)"
@@ -58,10 +60,10 @@ ALLOWED=(
 )
 
 PROMPT="Use the alpinac-unknowns skill on the newest not-yet-analysed air run. Follow every step including updating the findings log and saving the report.
-Paths on this machine: findings log, runs.csv and reports in $STATE; run folders in $TOF_DATA; substances.xlsx and peaksdb in $SHARED/data."
+Paths on this machine: findings log, runs.csv and reports in $STATE; esper data directory (database path in its esper.yaml, chromatograms) in $ESPER_DATA_DIR; substances.xlsx and peaksdb in $SHARED/data; python: $PYTHON."
 
 claude -p "$PROMPT" \
     --allowedTools "${ALLOWED[@]}" \
-    --add-dir "$TOF_DATA" "$SHARED" "$HOME/.config/alpinac" "$STATE" "$SKILL_SRC" \
+    --add-dir "$ESPER_DATA_DIR" "$SHARED" "$STATE" "$SKILL_SRC" \
     --max-turns 150 \
   > "$LOGDIR/$STAMP.log" 2>&1

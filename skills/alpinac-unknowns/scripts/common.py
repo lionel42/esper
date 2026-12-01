@@ -1,11 +1,19 @@
-"""Shared loaders for the alpinac unknown-compound search.
+"""Shared loaders for the unknown-compound search in a TOF run processed by esper.
 
-A run directory is `<...>/<file>.alpinac/` containing `pipeline.nc` and
-`<file>.unit_mass_chromatos.parquet`.
+A run is a measurement of the esper data directory (``ESPER_DATA_DIR``, default
+/media/Shuttle/TOF-Data/esper), named like its h5 file (``261130.0643.air.1``):
+- its compounds, their library candidates, its peaks and the RI references found in it
+  are in the database of the data directory (``database:`` of its esper.yaml), opened
+  read-only;
+- its unit-mass chromatograms (baseline removed, the ones the detection used) are
+  ``<data_dir>/chromatograms/<run>.parquet`` (``measurement.chromatogram_file``).
+The targets (the compounds of substances.xlsx, imported with ``esper targets``) with their
+reference rt and RI are in the same database.
 """
 
 import os
 import re
+import sqlite3
 import sys
 import warnings
 from collections import defaultdict
@@ -14,39 +22,140 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import xarray as xr
 
 warnings.filterwarnings("ignore")
 
-# Defaults; the daily launcher exports SHARED and TOF_DATA when they differ on a machine
+# Defaults; the daily launcher exports ESPER_DATA_DIR and SHARED when they differ on a machine
+DATA_DIR = Path(os.environ.get("ESPER_DATA_DIR", "/media/Shuttle/TOF-Data/esper"))
 SHARED = Path(os.environ.get("SHARED", "/shared"))
 PEAKSDB = SHARED / "data" / "peaksdb"
 SUBSTANCES = SHARED / "data" / "substances.xlsx"
-# Reference RT column (weird name). Hydrocarbon values are 7-15 s too early: see fit_rt().
-RT_COL = "PeakID 240312.2257_w_conversion + [estimates from old RTs]"
-# Other measured RT columns, used as extra evidence
-RT_EXTRA = ["E-200 241218.0810.std.9.h5", "GSN-004, 240925.0035.tank.5", "KBZ-006"]
-TOF_ROOT = Path(os.environ.get("TOF_DATA", "/media/Shuttle/TOF-Data"))
+RUN_RE = re.compile(r"^(\d{6}\.\d{4})\.([A-Za-z0-9-]+)\.\d+$")
 
 
-# ---------------------------------------------------------------- run data
-def run_files(run_dir):
-    run_dir = Path(run_dir)
-    name = run_dir.name.replace(".alpinac", "")
-    return run_dir / "pipeline.nc", run_dir / f"{name}.unit_mass_chromatos.parquet"
+# ---------------------------------------------------------------- database
+def connect():
+    """A read-only connection to the database of the data directory (one per thread)."""
+    from esper import db
+
+    return db.connect(DATA_DIR, readonly=True)
 
 
-def load_pipeline(run_dir):
-    nc, _ = run_files(run_dir)
-    ds = xr.open_dataset(nc)
-    c = ds[[v for v in ds.data_vars if "compound" in ds[v].dims]].to_dataframe()
-    p = ds[[v for v in ds.data_vars if "peak" in ds[v].dims]].to_dataframe()
+@lru_cache(None)
+def _con():
+    return connect()
+
+
+def sql(query, params=(), con=None):
+    return pd.read_sql(query, con or _con(), params=params)
+
+
+def run_name(run):
+    """The run name of a name, h5 file, .alpinac folder or chromatogram path."""
+    name = Path(str(run).rstrip("/")).name
+    for suffix in (".alpinac", ".h5", ".parquet"):
+        name = name.removesuffix(suffix)
+    return name
+
+
+def runs():
+    """All the measurements of the data directory, oldest first: measurement_id, name,
+    sample_type, acq_datetime, chromatogram_file, n_compounds, identified (processed by
+    esper process: its identification is done)."""
+    return sql(
+        "SELECT m.measurement_id, m.name, m.sample_type, m.acq_datetime,"
+        " m.chromatogram_file, m.n_compounds,"
+        " EXISTS (SELECT 1 FROM measurement_provenance p WHERE p.measurement_id ="
+        " m.measurement_id AND p.part = 'identification') AS identified"
+        " FROM measurement m ORDER BY m.acq_datetime, m.name"
+    )
+
+
+def measurement(run):
+    """The measurement row of a run (a dict); exits with what esper update says about it
+    if it is not in the database."""
+    name = run_name(run)
+    m = sql("SELECT * FROM measurement WHERE name = ?", (name,))
+    if len(m):
+        return m.iloc[0].to_dict()
+    try:
+        u = sql(
+            "SELECT status, qc_status, failures, process_error FROM update_run WHERE name = ?",
+            (name,),
+        )
+    except (sqlite3.Error, pd.errors.DatabaseError):
+        u = pd.DataFrame()
+    why = (
+        "not seen by esper update yet"
+        if u.empty
+        else "esper update: " + ", ".join(f"{k} {v}" for k, v in u.iloc[0].items() if v)
+    )
+    sys.exit(f"{name}: not in {DATA_DIR} ({why})")
+
+
+def load_run(run):
+    """(compounds, peaks) of a run.
+
+    compounds, indexed by compound_idx (the "cmp"): rt_mean_s, retention_index,
+    prominence_sum, n_peaks, main_ion_mass, is_ref_ri, valid_candidate, compound_name,
+    the chosen candidate (best combined score, is_best): best_spectrum, best_score
+    (spectral), best_ri_diff, best_score_combined; cand1 / cand2: the first two candidates in
+    spectral order as "name(score)"; edited_name: a name given by hand (GUI), else None.
+    peaks: compound_idx, mass, rt_s, height, prominence, source ('extraction': found by the
+    detection, its spectrum; 'fit': added by the fit)."""
+    mid = int(measurement(run)["measurement_id"])
+    c = sql(
+        "SELECT c.compound_idx, c.rt_mean_s, c.retention_index, c.prominence_sum, c.n_peaks,"
+        " c.main_ion_mass, c.is_ref_ri, c.valid_candidate, c.compound_name,"
+        " b.spectrum_ref AS best_spectrum, b.score AS best_score, b.ri_diff AS best_ri_diff,"
+        " b.score_combined AS best_score_combined, i.name AS edited_name"
+        " FROM compound c"
+        " LEFT JOIN compound_candidate b ON b.measurement_id = c.measurement_id"
+        "  AND b.compound_idx = c.compound_idx AND b.is_best = 1"
+        " LEFT JOIN compound_identification i ON i.measurement_id = c.measurement_id"
+        "  AND i.compound_idx = c.compound_idx"
+        " WHERE c.measurement_id = ?",
+        (mid,),
+    ).set_index("compound_idx")
+    cand = sql(
+        "SELECT compound_idx, rank, candidate_name, score FROM compound_candidate"
+        " WHERE measurement_id = ? AND rank <= 2",
+        (mid,),
+    )
+    for rank in (1, 2):
+        k = cand[cand["rank"] == rank].set_index("compound_idx")
+        c[f"cand{rank}"] = (
+            k.candidate_name + "(" + k.score.round(2).astype(str) + ")"
+        ).reindex(c.index)
+    c["is_ref_ri"] = c.is_ref_ri.fillna(0).astype(bool)
+    c["valid_candidate"] = c.valid_candidate.fillna(0).astype(bool)
+    p = sql(
+        "SELECT peak_idx, compound_idx, mass, rt_s, height, prominence, source FROM peak"
+        " WHERE measurement_id = ?",
+        (mid,),
+    ).set_index("peak_idx")
     return c, p
 
 
-def load_chrom(run_dir=None, path=None, masses=None):
+def cmp_spec(p, ids, value="height"):
+    """Spectrum {unit mass: summed height} of the detected peaks of compounds (the
+    spectrum esper matched to the libraries: the heights of the peaks)."""
+    q = p[p.compound_idx.isin(list(ids)) & (p.source == "extraction")]
+    return q.groupby(q["mass"].round().astype(int))[value].sum().to_dict()
+
+
+def chrom_path(run):
+    m = measurement(run)
+    if not m.get("chromatogram_file"):
+        sys.exit(f"{m['name']}: no chromatograms in {DATA_DIR}")
+    return DATA_DIR / m["chromatogram_file"]
+
+
+def load_chrom(run=None, path=None, masses=None):
+    """Unit-mass chromatograms of a run (index rt in s, columns int unit masses), baseline
+    removed by esper. ``path``: a chromatogram file (e.g. from runs().chromatogram_file)."""
     if path is None:
-        _, path = run_files(run_dir)
+        path = chrom_path(run)
     cols = None if masses is None else [str(m) for m in masses]
     d = pd.read_parquet(path, columns=cols)
     d = d[[k for k in d.columns if str(k).isdigit()]]
@@ -54,92 +163,106 @@ def load_chrom(run_dir=None, path=None, masses=None):
     return d
 
 
-def cmp_spec(p, ids):
-    q = p[p.compound_id.isin(list(ids))]
-    return q.groupby(q.mass_of_peak.round().astype(int))["prominences"].sum().to_dict()
+# ---------------------------------------------------------------- retention index
+def run_references(run):
+    """The RI references found in a run: name, compound_idx, rt_s, score, ri (sorted by rt)."""
+    from esper.retention_index import run_references as refs
+
+    return refs(_con(), int(measurement(run)["measurement_id"]))
 
 
-# ---------------------------------------------------------------- references
+def all_references():
+    """{run name: (rt_s, ri) arrays sorted by rt} of the RI references found in every run."""
+    d = sql(
+        "SELECT m.name AS run, r.rt_s, x.ri FROM measurement_ri_reference r"
+        " JOIN measurement m USING (measurement_id) JOIN ri_reference x ON x.name = r.name"
+        " ORDER BY m.name, r.rt_s"
+    )
+    return {
+        k: (g.rt_s.to_numpy(float), g.ri.to_numpy(float)) for k, g in d.groupby("run")
+    }
+
+
+def rt_to_ri(rt, rt_refs, ri_refs):
+    """RI of rt from the references of a run (interpolated, extrapolated beyond, as esper)."""
+    from esper.targets import interp_extrapolate
+
+    return interp_extrapolate(rt, rt_refs, ri_refs)
+
+
+def ri_to_rt(ri, rt_refs, ri_refs):
+    from esper.targets import interp_extrapolate
+
+    return interp_extrapolate(ri, ri_refs, rt_refs)
+
+
+# ---------------------------------------------------------------- targets
 def is_hydrocarbon(formula):
     f = str(formula).replace(" ", "")
     return bool(re.fullmatch(r"(C\d*|H\d*)+", f)) and "C" in f and "H" in f
 
 
 @lru_cache(None)
-def load_refs():
-    sub = pd.read_excel(SUBSTANCES, sheet_name="all")
-    keep = [
-        "Compound name (Gcwerks)",
-        "Alias 1",
-        "Formula ",
-        "Comment",
-        RT_COL,
-    ] + RT_EXTRA
-    ref = sub[keep].copy()
-    ref.columns = ["name", "alias", "formula", "comment", "rt"] + [
-        f"rt_{i}" for i in range(len(RT_EXTRA))
-    ]
-    for k in ["rt"] + [f"rt_{i}" for i in range(len(RT_EXTRA))]:
-        ref[k] = pd.to_numeric(ref[k], errors="coerce")
-    ref = ref.dropna(subset=["name"])
-    ref["name"] = ref["name"].astype(str).str.strip()
-    ref = ref[ref.rt > 0]
-    ref["hc"] = ref.formula.map(is_hydrocarbon)
-    return ref
+def load_targets():
+    """The targets of the data directory (imported from substances.xlsx with esper targets).
+
+    Returns (DataFrame indexed by name with rt (rt_ref_s: rt in the reference run, NaN if
+    none), ri (from rt, between the RI references; NaN without rt), formula, chemical_name,
+    hc; {alias: name})."""
+    t = sql(
+        "SELECT name, rt_ref_s AS rt, ri, formula, chemical_name FROM target"
+    ).set_index("name")
+    t.loc[~(t.rt > 0), ["rt", "ri"]] = np.nan
+    t["hc"] = t.formula.map(is_hydrocarbon)
+    aliases = dict(sql("SELECT alias, name FROM target_alias").itertuples(index=False))
+    return t, aliases
 
 
-def ri_refs_path():
-    """RI calibrant table shipped with the alpinac package (override with ALPINAC_RI_REFS)."""
-    if os.environ.get("ALPINAC_RI_REFS"):
-        return Path(os.environ["ALPINAC_RI_REFS"])
-    import alpinac.mode_extraction
-
-    return Path(alpinac.mode_extraction.__file__).parent / "rt_refs_v2.csv"
+def aliases_of():
+    """{target name: [its aliases]}."""
+    out = {}
+    for al, name in load_targets()[1].items():
+        out.setdefault(name, []).append(al)
+    return out
 
 
 @lru_cache(None)
-def load_ref_ri():
-    """Reference RI per compound, computed exactly like alpinac does
-    (alpinac.mode_extraction.read_from_excel.load_excel_compounds): the sheet RT
-    is interpolated piecewise-linearly between the sheet RTs of the RI calibrants
-    in rt_refs_v2.csv (Kr 25, Xe 75, ethane 200, propane 300, CFC-12 350, n-butane 400,
-    CFC-11 480, n-pentane 500, CH2Cl2 543, n-hexane 600, n-heptane 700, benzene 727,
-    octane 800, toluene 850, ethylbenzene 1050, mp-xylene 1150, o-xylene 1180).
-    Compounds with no sheet RT (0 / NaN) get ri = NaN.
-    Returns (DataFrame indexed by compound with rt, ri, formula, hc; aliases dict)."""
-    from alpinac.mode_extraction.read_from_excel import load_excel_compounds
-
-    df, aliases = load_excel_compounds(SUBSTANCES, ri_refs_path())
-    df.loc[~(df.rt > 0), "ri"] = np.nan
-    df["hc"] = df.formula.map(is_hydrocarbon)
-    return df, aliases
+def sheet_comments():
+    """{target name: Comment column of substances.xlsx} (not imported into esper)."""
+    sub = pd.read_excel(SUBSTANCES, sheet_name="all")
+    sub = sub.dropna(subset=["Compound name (Gcwerks)", "Comment"])
+    return dict(
+        zip(
+            sub["Compound name (Gcwerks)"].astype(str).str.strip(),
+            sub["Comment"].astype(str),
+        )
+    )
 
 
-def fit_rt(c, ref, span=40.0, min_anchors=3):
-    """Local RT correction, separately for hydrocarbons and others.
+def fit_rt(c, targets, span=40.0, min_anchors=3):
+    """Local RT correction in seconds, separately for hydrocarbons and others (fallback
+    when a run has too few RI references).
 
-    Anchors = confidently identified compounds (valid, score > 0.98) found in
-    the reference sheet. The offset is not linear (hydrocarbons: ~+4 s at C3-C5,
-    +11..15 s around C6, +6 s at C8), so for every reference compound the
-    predicted RT is ref_rt + median offset of same-class anchors within
-    +-span s of ref_rt (or the min_anchors nearest ones).
-    Returns (ref with 'rt_pred' and 'rt_unc', anchors DataFrame).
+    Anchors = confidently identified compounds (valid, spectral score > 0.98) that are
+    targets with a reference rt. The offset is not linear, so for every target the
+    predicted rt is its reference rt + the median offset of same-class anchors within
+    +-span s (or the min_anchors nearest ones).
+    Returns (targets with 'rt_pred' and 'rt_unc', anchors DataFrame).
     """
-    good = c[(c.valid_candidate) & (c.bc_score > 0.98)]
-    rows = []
-    for i, r in good.iterrows():
-        m = ref[ref.name == r.compound_name]
-        if len(m):
-            rows.append(
-                dict(
-                    name=r.compound_name,
-                    cmp=i,
-                    hc=bool(m.hc.iloc[0]),
-                    ref_rt=m.rt.iloc[0],
-                    rt=r.peak_rt_mean,
-                    d=r.peak_rt_mean - m.rt.iloc[0],
-                )
-            )
+    good = c[c.valid_candidate & (c.best_score > 0.98)]
+    ref = targets.dropna(subset=["rt"])
+    rows = [
+        dict(
+            name=r.compound_name,
+            cmp=i,
+            hc=bool(ref.hc[r.compound_name]),
+            ref_rt=ref.rt[r.compound_name],
+            rt=r.rt_mean_s,
+            d=r.rt_mean_s - ref.rt[r.compound_name],
+        )
+        for i, r in good.iterrows()
+        if r.compound_name in ref.index
+    ]
     anch = pd.DataFrame(rows)
     # drop gross outliers (wrong label or wrong sheet value): > 10 s from class neighbours
     keep = []
@@ -166,6 +289,7 @@ def fit_rt(c, ref, span=40.0, min_anchors=3):
     return ref, anch
 
 
+# ---------------------------------------------------------------- library spectra
 def _read_jdx(f):
     txt = f.read_text(errors="ignore")
     parts = txt.split("##PEAK TABLE=(XY..XY)")
@@ -181,7 +305,7 @@ def _read_jdx(f):
 
 
 def _read_txt(f):
-    """alpinac fragment file, read like esper.libraries.read_alpinac_fragments:
+    """Fragment file of myriam_ei, read like esper.libraries.read_alpinac_fragments:
     whitespace-separated, '#' header comments, unassigned peaks (compound_bin -1) dropped."""
     d = pd.read_csv(f, sep=r"\s+", comment="#")
     d = d[d["compound_bin"] != -1]
@@ -190,7 +314,8 @@ def _read_txt(f):
 
 @lru_cache(None)
 def load_spectra():
-    """{name: {source: {mz: intensity}}}"""
+    """{name: {source: {mz: intensity}}}. Sources: nist (peaksdb nist_db, esper's nist_ei),
+    mygu (myriam_ei), and the wider nist_CH, nist_CHON, nist_CF, nist_CHF (not matched by esper)."""
     spectra = {}
     for f in (PEAKSDB / "nist_db").glob("*.jdx"):
         if s := _read_jdx(f):

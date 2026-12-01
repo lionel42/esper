@@ -1,6 +1,6 @@
-"""Step 2a: group raw unit-mass ions by apex time around one or more RTs and library-search each group.
+"""Step 2a: group the unit-mass ions (esper chromatograms, baseline removed) by apex time around one or more RTs and library-search each group.
 
-usage: python deconv.py RUN_DIR RT [RT ...]
+usage: python deconv.py RUN RT [RT ...]   (RUN: run name, e.g. 261130.0643.air.1)
 Writes deconv_<rt>.png in the current directory.
 """
 

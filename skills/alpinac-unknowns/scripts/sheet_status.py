@@ -1,87 +1,91 @@
-"""Is a compound in the Excel sheet, does it have a sheet RT/RI, and does it have a spectrum?
+"""Is a compound a target (in substances.xlsx, imported into esper), does it have a reference
+rt / RI, and does it have a spectrum?
 
 usage: python sheet_status.py "name1;name2;..."   (names, aliases or chemical names; case-insensitive)
-       python sheet_status.py --near RI [RI ...]   (all sheet entries within +-10 RI, incl. Mr_/Ms_/CxHy-a placeholders)
+       python sheet_status.py --near RI [RI ...]   (all targets within +-10 RI, incl. Mr_/Ms_/CxHy-a placeholders)
 
-For each name prints: sheet name, matched by (name / alias / chemical name), sheet RT, reference RI,
-formula, comment, and which peaksdb sources hold a spectrum under the sheet name or any alias.
-Used to decide the category of a finding (see SKILL.md step 4):
-  NOT IN SHEET  -> NEW compound for the sheet
-  in sheet, no RT or no spectrum -> KNOWN, pipeline cannot name it (library/sheet gap)
-  in sheet with RT and spectrum  -> KNOWN, pipeline mislabelled or hid it
+The targets are those of the esper database (esper targets, from substances.xlsx; `meta`
+targets_imported_at says when). For each name prints: target name, matched by (name / alias /
+chemical name), reference rt, RI, formula, comment (substances.xlsx), and which peaksdb sources
+hold a spectrum under the target name or any alias.
+Used to decide the category of a finding (see SKILL.md step 5):
+  NOT A TARGET  -> NEW compound for the sheet
+  target, no rt or no spectrum -> KNOWN, esper cannot name it (library/sheet gap)
+  target with rt and spectrum  -> KNOWN, esper mislabelled or hid it
 """
 
 import re
 import sys
 
 import common as C
-import pandas as pd
 
 
 def norm(s):
     return re.sub(r"[\s,\-()]", "", str(s)).lower()
 
 
-sub = pd.read_excel(C.SUBSTANCES, sheet_name="all")
-sub = sub.dropna(subset=["Compound name (Gcwerks)"])
-ri, aliases = C.load_ref_ri()
-S = C.load_spectra()
-Snorm = {norm(k): k for k in S}
-alias_of = {}
-for al, comp in aliases.items():
-    alias_of.setdefault(comp, []).append(al)
-
 if len(sys.argv) < 2:
     sys.exit(__doc__)
 
+targets, aliases = C.load_targets()
+alias_of = C.aliases_of()
+S = C.load_spectra()
+Snorm = {norm(k): k for k in S}
+try:
+    comments = C.sheet_comments()
+except Exception as e:  # report, do not drop silently
+    print(f"warning: no comments from {C.SUBSTANCES}: {e}", file=sys.stderr)
+    comments = {}
+imported = C.sql("SELECT value FROM meta WHERE key = 'targets_imported_at'").value
+print(
+    f"targets of {C.DATA_DIR} ({len(targets)}), imported"
+    f" {imported.iloc[0] if len(imported) else '?'} from {C.SUBSTANCES}"
+)
+
+
+def spectra_of(name):
+    names = [name] + alias_of.get(name, [])
+    chem = targets.chemical_name.get(name)
+    if isinstance(chem, str):
+        names.append(chem)
+    return sorted({s for n in names if norm(n) in Snorm for s in S[Snorm[norm(n)]]})
+
+
 if sys.argv[1] == "--near":
+    ri = targets.dropna(subset=["ri"])
     for x in map(float, sys.argv[2:]):
         d = ri[(ri.ri - x).abs() <= 10].copy()
         d["dRI"] = x - d.ri
-        print(f"--- sheet entries within +-10 RI of {x:.0f} (dRI = sample - sheet)")
+        print(f"--- targets within +-10 RI of {x:.0f} (dRI = sample - target)")
         for name, r in d.sort_values("dRI", key=abs).iterrows():
-            # a spectrum stored under an alias counts too
-            spec = (
-                "spec"
-                if any(norm(n) in Snorm for n in [name] + alias_of.get(name, []))
-                else "nospec"
-            )
+            spec = "spec" if spectra_of(name) else "nospec"
             print(
                 f"   {name:28s} RI {r.ri:6.1f}  dRI {r.dRI:+5.1f}  {str(r.formula):14s} {spec}"
             )
     sys.exit()
 
+by_norm = {}
+for name, r in targets.iterrows():
+    by_norm.setdefault(norm(name), []).append((name, "name"))
+    if isinstance(r.chemical_name, str):
+        by_norm.setdefault(norm(r.chemical_name), []).append((name, "chemical name"))
+for al, name in aliases.items():
+    by_norm.setdefault(norm(al), []).append((name, "alias"))
+
 for q in [k.strip() for k in sys.argv[1].split(";") if k.strip()]:
-    nq = norm(q)
-    hits = []
-    for _, r in sub.iterrows():
-        for how, col in [
-            ("name", "Compound name (Gcwerks)"),
-            ("alias", "Alias 1"),
-            ("alias", "Alias 2"),
-            ("chemical name", "Chemical name"),
-        ]:
-            v = r.get(col)
-            if isinstance(v, str) and norm(v) == nq:
-                hits.append((how, r))
-                break
+    hits = {}  # one line per target, by the first way it matched
+    for name, how in by_norm.get(norm(q), []):
+        hits.setdefault(name, how)
+    hits = list(hits.items())
     if not hits:
-        spec = Snorm.get(nq)
-        print(f"{q:28s} NOT IN SHEET   spectrum: {list(S[spec]) if spec else 'none'}")
+        spec = Snorm.get(norm(q))
+        print(f"{q:28s} NOT A TARGET   spectrum: {list(S[spec]) if spec else 'none'}")
         continue
-    for how, r in hits:
-        name = str(r["Compound name (Gcwerks)"]).strip()
-        rt = pd.to_numeric(r[C.RT_COL], errors="coerce")
-        r_ri = ri["ri"].get(name, float("nan")) if name in ri.index else float("nan")
-        names = [name] + [
-            str(r[a])
-            for a in ("Alias 1", "Alias 2", "Chemical name")
-            if isinstance(r.get(a), str)
-        ]
-        srcs = sorted({s for n in names if norm(n) in Snorm for s in S[Snorm[norm(n)]]})
-        has_rt = rt > 0
+    for name, how in hits:
+        r = targets.loc[name]
+        has_rt = r.rt > 0
         print(
-            f"{q:28s} in sheet as '{name}' (by {how})  RT {rt if has_rt else 'none'}  "
-            f"RI {r_ri:.0f}  formula {r['Formula ']}  spectrum: {srcs or 'none'}"
-            f"  comment: {str(r['Comment'])[:60] if isinstance(r['Comment'], str) else ''}"
+            f"{q:28s} target '{name}' (by {how})  rt {r.rt if has_rt else 'none'}  "
+            f"RI {r.ri:.0f}  formula {r.formula}  spectrum: {spectra_of(name) or 'none'}"
+            f"  comment: {comments.get(name, '')[:60]}"
         )

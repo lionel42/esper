@@ -1,7 +1,9 @@
 """Step 3: is an "extra" ion a co-eluting compound or instrument-dependent fragmentation?
 
-Tracks ion ratios at a compound's peak across many runs.
-usage: python ratio_trend.py RT_APPROX REF_MZ MZ[,MZ...] [--n-air 160] [--n-std 60] [--years 2024,2025,2026] [--out trend.csv]
+Tracks ion ratios at a compound's peak across many runs of the esper data directory
+(esper's chromatograms, baseline removed; all the tanks, a random sample of air and std).
+usage: python ratio_trend.py RT_APPROX REF_MZ MZ[,MZ...] [--n-air 160] [--n-std 60]
+                             [--since yymmdd] [--until yymmdd] [--out trend.csv]
 
 Interpretation: if air, std and tank measured in the same period share the
 ratio and it steps with date -> instrument (fragmentation drift). If it
@@ -10,7 +12,6 @@ Slow on the external drive (~10 min for ~300 runs): run in background.
 """
 
 import argparse
-import glob
 
 import common as C
 import numpy as np
@@ -22,7 +23,12 @@ ap.add_argument("ref_mz", type=int)
 ap.add_argument("mzs")
 ap.add_argument("--n-air", type=int, default=160)
 ap.add_argument("--n-std", type=int, default=60)
-ap.add_argument("--years", default="2024,2025,2026")
+ap.add_argument(
+    "--since", default=None, help="first day (yymmdd), default: the first run"
+)
+ap.add_argument(
+    "--until", default=None, help="last day (yymmdd), default: the last run"
+)
 ap.add_argument(
     "--search", type=float, default=20.0, help="+- s around rt to find the ref_mz apex"
 )
@@ -30,34 +36,28 @@ ap.add_argument("--out", default="trend.csv")
 a = ap.parse_args()
 mzs = [int(x) for x in a.mzs.split(",")]
 
-runs = []
-for y in a.years.split(","):
-    runs += glob.glob(str(C.TOF_ROOT / y / "*.alpinac"))
-runs = sorted(runs)
+runs = C.runs()
+runs = runs[runs.chromatogram_file.notna()]
+if a.since:
+    runs = runs[runs.name.str[:6] >= a.since]
+if a.until:
+    runs = runs[runs.name.str[:6] <= a.until]
 rng = np.random.default_rng(0)
 
 
-def pick(k, n):
-    return list(
-        rng.choice(
-            [r for r in runs if k in r],
-            min(n, sum(k in r for r in runs)),
-            replace=False,
-        )
-    )
+def pick(kind, n):
+    r = runs[runs.sample_type == kind]
+    return r.sample(min(n, len(r)), random_state=rng)
 
 
-sel = (
-    [r for r in runs if ".tank." in r] + pick(".air.", a.n_air) + pick(".std.", a.n_std)
+sel = pd.concat(
+    [runs[runs.sample_type == "tank"], pick("air", a.n_air), pick("std", a.n_std)]
 )
 
 rows = []
-for r in sel:
-    f = glob.glob(r + "/*.unit_mass_chromatos.parquet")
-    if not f:
-        continue
+for r in sel.itertuples():
     try:
-        d = C.load_chrom(path=f[0], masses=[a.ref_mz] + mzs)
+        d = C.load_chrom(path=C.DATA_DIR / r.chromatogram_file, masses=[a.ref_mz] + mzs)
     except Exception:
         continue
     w = d[(d.index > a.rt - a.search - 10) & (d.index < a.rt + a.search + 10)]
@@ -69,8 +69,7 @@ for r in sel:
     if abs(t - a.rt) > a.search or y[a.ref_mz].iloc[i] < 300:
         continue
     s = y[(y.index > t - 1.2) & (y.index < t + 1.2)].clip(lower=0).sum()
-    name = r.split("/")[-1].replace(".alpinac", "")
-    row = dict(run=name, kind=name.split(".")[2], rt=t, h_ref=y[a.ref_mz].iloc[i])
+    row = dict(run=r.name, kind=r.sample_type, rt=t, h_ref=y[a.ref_mz].iloc[i])
     row.update({f"r{m}": s[m] / s[a.ref_mz] for m in mzs})
     rows.append(row)
 

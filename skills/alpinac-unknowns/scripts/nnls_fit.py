@@ -1,6 +1,6 @@
-"""Step 2b: per-scan NNLS fit of library spectra on the raw unit-mass traces.
+"""Step 2b: per-scan NNLS fit of library spectra on the unit-mass traces (esper chromatograms).
 
-usage: python nnls_fit.py RUN_DIR RT "name[src];name[src];..." [HALF_WINDOW=5]
+usage: python nnls_fit.py RUN RT "name[src];name[src];..." [HALF_WINDOW=5]
   src is one of nist, mygu, nist_CH, nist_CHON, nist_CF, nist_CHF
 Prints each component's apex and height, the residual spectrum (+-1 s) and a
 library search of the residual. A good model leaves < ~10 % under-fit

@@ -29,8 +29,20 @@ import xarray as xr
 
 ROOT = Path("/home/coli/Data/alpinac_cases/20261014_reprocessing_for_massbank/h5_files")
 LEGACY_PEAKS = Path("/home/coli/gitlabs/halosearch/alpinac/mode_extraction/peaks.py")
-STEP2_PEAK_VARIABLES = ["peak_heights", "prominences", "left_bases", "right_bases", "widths", "width_heights",
-                        "start_ip", "stopp_ip", "peak_rt", "mass_of_peak", "flatness", "tailing_ratio"]
+STEP2_PEAK_VARIABLES = [
+    "peak_heights",
+    "prominences",
+    "left_bases",
+    "right_bases",
+    "widths",
+    "width_heights",
+    "start_ip",
+    "stopp_ip",
+    "peak_rt",
+    "mass_of_peak",
+    "flatness",
+    "tailing_ratio",
+]
 
 
 def _legacy_module():
@@ -45,15 +57,22 @@ def legacy_reference(chromatograms: pd.DataFrame, legacy) -> xr.Dataset:
     """The legacy ``run_extraction_pipeline`` on chromatograms computed in the run (no ``tic``,
     integer masses), with the rts of the chromatograms."""
     time_axis = chromatograms.index.to_numpy(dtype=float)
-    chromato_dict = {int(c): chromatograms[c].to_numpy() for c in chromatograms.columns if c != "tic"}
+    chromato_dict = {
+        int(c): chromatograms[c].to_numpy() for c in chromatograms.columns if c != "tic"
+    }
     df_peaks = legacy.extract_peaks_from_chromatograms(
-        chromato_dict, find_peaks_kwargs={"width": 9, "height": 40, "prominence": 120},
-        time_bin_to_time=lambda x: np.interp(x, np.arange(len(time_axis)), time_axis))
+        chromato_dict,
+        find_peaks_kwargs={"width": 9, "height": 40, "prominence": 120},
+        time_bin_to_time=lambda x: np.interp(x, np.arange(len(time_axis)), time_axis),
+    )
     df_compounds, df_peaks = legacy.group_peaks_into_compounds(df_peaks)
     df_peaks = df_peaks.rename(columns={"mass": "mass_of_peak"})
     return xr.Dataset(
         {col: (("peak"), df_peaks[col]) for col in df_peaks.columns}
-        | {"_".join(col): (("compound"), df_compounds[col]) for col in df_compounds.columns},
+        | {
+            "_".join(col): (("compound"), df_compounds[col])
+            for col in df_compounds.columns
+        },
         coords={"peak": df_peaks.index, "compound": df_compounds.index.values},
         attrs={"rt_start": 0.0, "rt_stopp": float(time_axis[-1])},
     )
@@ -89,9 +108,12 @@ def compare_deconvolution(run: str, root: Path, legacy) -> list[str]:
     if pipeline.is_file():
         with xr.open_dataset(pipeline) as final:
             same = new.sizes["peak"] == final.sizes["peak"] and all(
-                _same(new[v].values, final[v].values) for v in STEP2_PEAK_VARIABLES)
-            line += (f"; pipeline.nc: peaks {'identical' if same else 'DIFFERENT'}, "
-                     f"{final.sizes['compound']} compounds after the cleaning")
+                _same(new[v].values, final[v].values) for v in STEP2_PEAK_VARIABLES
+            )
+            line += (
+                f"; pipeline.nc: peaks {'identical' if same else 'DIFFERENT'}, "
+                f"{final.sizes['compound']} compounds after the cleaning"
+            )
             if not same:
                 problems.append("peaks differ from pipeline.nc")
     h5 = root / f"{run}.h5"
@@ -101,8 +123,11 @@ def compare_deconvolution(run: str, root: Path, legacy) -> list[str]:
         try:
             t = twutils.TofFile(h5).time_axis
             rt = chromatograms.index.to_numpy(dtype=float)
-            line += "; rt = h5 time axis" if len(t) == len(rt) and np.allclose(t, rt, rtol=0, atol=1e-9) else (
-                f"; rt != h5 time axis ({len(rt)} vs {len(t)} scans)")
+            line += (
+                "; rt = h5 time axis"
+                if len(t) == len(rt) and np.allclose(t, rt, rtol=0, atol=1e-9)
+                else (f"; rt != h5 time axis ({len(rt)} vs {len(t)} scans)")
+            )
         except Exception as e:  # noqa: BLE001 - report and go on
             line += f"; h5 not readable: {e!r}"
     print(("OK   " if not problems else "FAIL ") + line)
@@ -144,20 +169,25 @@ def compare_detection(run: str, root: Path, data_dir: Path, legacy) -> list[str]
     con = sqlite3.connect(f"file:{db.db_path(data_dir)}?mode=ro", uri=True)
     try:
         row = con.execute(
-            "SELECT measurement_id, peak_source, n_peaks FROM measurement WHERE name = ?", (run,)
+            "SELECT measurement_id, peak_source, n_peaks FROM measurement WHERE name = ?",
+            (run,),
         ).fetchone()
         if row is None:
             print(f"FAIL {run}: not in {data_dir}")
             return ["not imported"]
         mid = row[0]
-        peaks = pd.read_sql("SELECT * FROM peak WHERE measurement_id = ?", con, params=(mid,))
+        peaks = pd.read_sql(
+            "SELECT * FROM peak WHERE measurement_id = ?", con, params=(mid,)
+        )
     finally:
         con.close()
     with xr.open_dataset(folder / "pipeline.nc") as final:
         final = final.load()
     chromatograms = pd.read_parquet(folder / f"{run}.unit_mass_chromatos.parquet")
     t = chromatograms.index.to_numpy(dtype=float)
-    ref = pd.DataFrame({column: final[var].values for column, var in DETECTION_COLUMNS.items()})
+    ref = pd.DataFrame(
+        {column: final[var].values for column, var in DETECTION_COLUMNS.items()}
+    )
     for side in ("left", "right"):
         ref[f"{side}_base_s"] = t[ref[f"{side}_base_s"].to_numpy(dtype=int)]
     problems = []
@@ -177,19 +207,29 @@ def compare_detection(run: str, root: Path, data_dir: Path, legacy) -> list[str]
                 problems.append(f"{column} differs (max {diff:.3g})")
     # compounds: the same peaks together as the legacy grouping (before the cleaning)
     grouped = legacy_reference(chromatograms, legacy)
-    ref_keys = list(zip(grouped["mass_of_peak"].values.astype(int), grouped["peak_rt"].values))
+    ref_keys = list(
+        zip(grouped["mass_of_peak"].values.astype(int), grouped["peak_rt"].values)
+    )
     new_keys = list(zip(peaks["mass"].astype(int), peaks["rt_s"]))
     ref_groups = _peak_groups(grouped["compound_id"].values, ref_keys)
     new_groups = _peak_groups(peaks["compound_idx"].to_numpy(), new_keys)
     line += f", {len(new_groups)} compounds (legacy grouping {len(ref_groups)})"
     if new_groups != ref_groups:
-        problems.append(f"compounds differ: {len(new_groups ^ ref_groups)} groups not in both")
-    main_new = set(zip(peaks.loc[peaks["is_max_of_cmp"] == 1, "mass"].astype(int),
-                       peaks.loc[peaks["is_max_of_cmp"] == 1, "rt_s"]))
+        problems.append(
+            f"compounds differ: {len(new_groups ^ ref_groups)} groups not in both"
+        )
+    main_new = set(
+        zip(
+            peaks.loc[peaks["is_max_of_cmp"] == 1, "mass"].astype(int),
+            peaks.loc[peaks["is_max_of_cmp"] == 1, "rt_s"],
+        )
+    )
     is_max = grouped["is_max_of_cmp"].values.astype(bool)
     main_ref = {k for k, m in zip(ref_keys, is_max) if m}
     if main_new != main_ref:
-        problems.append(f"main peaks of the compounds differ ({len(main_new ^ main_ref)})")
+        problems.append(
+            f"main peaks of the compounds differ ({len(main_new ^ main_ref)})"
+        )
     print(("OK   " if not problems else "FAIL ") + line)
     for p in problems:
         print(f"     {p}")
@@ -198,20 +238,36 @@ def compare_detection(run: str, root: Path, data_dir: Path, legacy) -> list[str]
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("steps", nargs="*", default=["deconvolution"],
-                        help="steps to compare: deconvolution, detection")
-    parser.add_argument("--root", type=Path, default=ROOT, help="folder of the test case (h5 + .alpinac folders)")
-    parser.add_argument("--runs", nargs="+", help="run names (default: all with legacy chromatograms)")
-    parser.add_argument("--data-dir", type=Path,
-                        help="detection: the esper data directory of the test case (processed)")
+    parser.add_argument(
+        "steps",
+        nargs="*",
+        default=["deconvolution"],
+        help="steps to compare: deconvolution, detection",
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=ROOT,
+        help="folder of the test case (h5 + .alpinac folders)",
+    )
+    parser.add_argument(
+        "--runs", nargs="+", help="run names (default: all with legacy chromatograms)"
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        help="detection: the esper data directory of the test case (processed)",
+    )
     args = parser.parse_args(argv)
     unknown = set(args.steps) - {"deconvolution", "detection"}
     if unknown:
         parser.error(f"unknown steps {sorted(unknown)}")
     if "detection" in args.steps and args.data_dir is None:
         parser.error("detection: give the processed data directory (--data-dir)")
-    runs = args.runs or sorted(p.name.removesuffix(".unit_mass_chromatos.parquet")
-                               for p in args.root.glob("*.alpinac/*.unit_mass_chromatos.parquet"))
+    runs = args.runs or sorted(
+        p.name.removesuffix(".unit_mass_chromatos.parquet")
+        for p in args.root.glob("*.alpinac/*.unit_mass_chromatos.parquet")
+    )
     failed = 0
     if "deconvolution" in args.steps:
         legacy = _legacy_module()

@@ -1,7 +1,7 @@
 """Strip the tail of a big peak: subtract its scaled profile (one clean ion of it) from every ion,
 then group the residual ions by apex and library-search them.
 
-usage: python strip_major.py RUN_DIR RT_APEX PROFILE_MZ [BEFORE=14] [AFTER=40]
+usage: python strip_major.py RUN RT_APEX PROFILE_MZ [BEFORE=14] [AFTER=40]
   e.g. toluene: RT 2199 PROFILE_MZ 92 (use an ion that is not saturated: check that its ratio to
   another ion of the big compound is flat across the peak). Writes strip_<rt>.png.
 """
