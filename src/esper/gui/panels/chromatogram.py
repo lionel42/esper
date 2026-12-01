@@ -486,10 +486,14 @@ class ChromatogramPanel(BasePanel):
                         curve.t, peaks[peaks["mass"] == curve.mass], curve.color
                     )
                 )
-        self._annotate(main.t, main.y, sel.mass)
+        labeled: set[int] = set()
+        self._annotate(main.t, main.y, sel.mass, labeled=labeled)
         # the main mass has no peak of the compound: its peaks on the other masses
+        # (each compound labeled once, on its most prominent mass)
         for curve in instead:
-            self._annotate(curve.t, curve.y, curve.mass, color=curve.color)
+            self._annotate(
+                curve.t, curve.y, curve.mass, color=curve.color, labeled=labeled
+            )
         self._mark_target()
         if keep_range:
             self.plot.setRange(xRange=view_range[0], yRange=view_range[1], padding=0)
@@ -578,9 +582,19 @@ class ChromatogramPanel(BasePanel):
         for item in items:
             self._add(item)
 
-    def _annotate(self, t: np.ndarray, y: np.ndarray, mass, color="k") -> None:
+    def _annotate(
+        self,
+        t: np.ndarray,
+        y: np.ndarray,
+        mass,
+        color="k",
+        labeled: set[int] | None = None,
+    ) -> None:
         """Integration (``self.draw_options``; the fitted shapes filled in ``color``),
-        apex marker and label of each peak at this mass."""
+        apex marker and label of each peak at this mass.
+
+        ``labeled``: the compounds already labeled on another mass, not labeled again
+        (updated with those labeled here)."""
         sel = self.selection
         if mass is TIC:
             return
@@ -621,6 +635,10 @@ class ChromatogramPanel(BasePanel):
         self._add(apex)
 
         for i, p in enumerate(peaks.itertuples()):
+            if labeled is not None and compound_idxs[i] != NO_COMPOUND:
+                if compound_idxs[i] in labeled:
+                    continue
+                labeled.add(int(compound_idxs[i]))
             selected = compound_idxs[i] in sel.compound_idxs
             if fitted:
                 lines = self._fit_label_lines(p, names, compound_idxs[i])
