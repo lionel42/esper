@@ -46,6 +46,17 @@ def _con():
     return connect()
 
 
+def use_data_dir(path):
+    """Read another data directory from now on (e.g. a sandbox of the skill esper-fix).
+
+    ``ESPER_DATA_DIR=<dir>`` does the same for a whole script; this is for ``python -c``,
+    where the unattended runs allow no environment variables before the command.
+    """
+    global DATA_DIR
+    DATA_DIR = Path(path).expanduser().resolve()
+    _con.cache_clear()
+
+
 def sql(query, params=(), con=None):
     return pd.read_sql(query, con or _con(), params=params)
 

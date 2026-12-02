@@ -22,9 +22,7 @@ ap.add_argument("--type", default="air")
 args = ap.parse_args()
 
 state = Path(
-    os.environ.get(
-        "ALPINAC_UNKNOWNS_DIR", Path.home() / ".local/share/alpinac/unknowns"
-    )
+    os.environ.get("ESPER_NONTARGET_DIR", Path.home() / ".local/share/esper/nontarget")
 )
 runs_csv = state / "runs.csv"
 done = set()

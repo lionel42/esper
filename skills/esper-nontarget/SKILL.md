@@ -1,5 +1,5 @@
 ---
-name: alpinac-unknowns
+name: esper-nontarget
 description: Find compounds that esper missed or misidentified in one TOF run (by default the newest not-yet-analysed air run) of the esper data directory /media/Shuttle/TOF-Data/esper (compounds, candidates and peaks in its database, unit-mass chromatograms in its chromatograms/ folder), using the targets of substances.xlsx (reference rt / RI), the spectra in /shared/data/peaksdb, and NNLS deconvolution of the traces; puts each finding in context for its run type (air - pollution episode and trend over neighbouring runs; tank - seen before anywhere) and reports suspected bugs of the processing software as hand-offs for a fix. Use when asked to check a run for unidentified, misidentified or interesting compounds.
 ---
 
@@ -27,21 +27,24 @@ types air / std / tank / blank / …, ~16 per day); the scripts take that **run 
 - the scripts read all this read-only through `common.py` (`C.load_run`, `C.load_chrom`, `C.load_targets`,
   `C.run_references`, `C.runs`, `C.sql`).
 
-**Paths.** The paths above are defaults. If the environment variables `ALPINAC_UNKNOWNS_DIR`
+**Paths.** The paths above are defaults. If the environment variables `ESPER_NONTARGET_DIR`
 (findings log), `ESPER_DATA_DIR` (esper data directory) or `SHARED` (substances.xlsx, peaksdb) are set —
 the daily launcher sets them and repeats them in the prompt — use those instead. The scripts already honor them.
+The launcher also gives `prs.json`, the pull requests of esper on GitHub (`gh pr list`: state, comments,
+reviews). Run by hand, get the same with
+`gh pr list --repo lionel42/esper --state all --json number,url,state,headRefName,mergedAt,closedAt,comments,latestReviews`.
 
 ### 0. Choose the run and load the findings log (always)
 - **Findings log** (Claude's own memory for this skill, outside the skill):
-  `~/.local/share/alpinac/unknowns/findings.md` (curated open issues, library/sheet issues,
+  `~/.local/share/esper/nontarget/findings.md` (curated open issues, library/sheet issues,
   settled questions, unexplained peaks, episodes), `processing_issues.md` (suspected software bugs,
-  step 6) and `runs.csv` (one line per analysed run), all in `~/.local/share/alpinac/unknowns/`.
+  step 6) and `runs.csv` (one line per analysed run), all in `~/.local/share/esper/nontarget/`.
   Read them before starting. Do not re-investigate what is listed under "Settled"; check the
   "Open issues" RIs first, and whether the open processing issues are still there.
 - **No run given** → do not ask. Take the newest **air** run that esper has processed (identified)
   and that is not yet in `runs.csv`:
   ```
-  /home/coli/envs/tof-refactor/bin/python ~/.claude/skills/alpinac-unknowns/scripts/pick_run.py
+  /home/coli/envs/tof-refactor/bin/python ~/.claude/skills/esper-nontarget/scripts/pick_run.py
   ```
   It prints the run name. Say which run you picked at the top of the reply.
   If the user names a date or "today", add `--date yymmdd` / `--date today`.
@@ -56,13 +59,13 @@ the daily launcher sets them and repeats them in the prompt — use those instea
   a compound that appears in a std is contamination or a carry-over (→ step 6 if it is the software).
   blank / labair / tert runs: only when asked, treated like tank (seen before?).
 
-Scripts are in `~/.claude/skills/alpinac-unknowns/scripts/` (below: `$S`) and run with
+Scripts are in `~/.claude/skills/esper-nontarget/scripts/` (below: `$S`) and run with
 `/home/coli/envs/tof-refactor/bin/python` (below: `python`; the environment of esper). **Write both out
-in full in every command** (`/home/coli/envs/tof-refactor/bin/python ~/.claude/skills/alpinac-unknowns/scripts/triage.py ...`):
+in full in every command** (`/home/coli/envs/tof-refactor/bin/python ~/.claude/skills/esper-nontarget/scripts/triage.py ...`):
 the daily unattended run only allows Bash commands that start with `/home/coli/envs/tof-refactor/bin/python`,
 plus `ls`/`head`/`tail`/`grep`/`wc`/`date`, and no shell variables, `cd`, loops or pipes into other programs.
 Run them **from a scratch directory** (they write png/csv to the cwd; in the daily run the cwd
-already is a fresh work directory under `~/.local/share/alpinac/unknowns/work/`), passing the run
+already is a fresh work directory under `~/.local/share/esper/nontarget/work/`), passing the run
 name as first argument. `common.py` holds the loaders; for ad-hoc analysis use
 `/home/coli/envs/tof-refactor/bin/python -c "import common as C; c, p = C.load_run('RUN'); ..."` (the daily
 run sets `PYTHONPATH` to the scripts folder; interactively, add `import sys; sys.path.insert(0, "<scripts folder>")`).
@@ -210,7 +213,8 @@ Only report it when the evidence shows the code is at fault (same inputs, wrong 
 judgement call between two candidates. Write each one so that **another agent, with no other
 context, can reproduce it, find the code, write a test and fix it**:
 ```
-#### <short title>
+#### P<n>. <short title>
+- status: open
 - step: detection | grouping | matching | RI | best candidate | validation | rules | fit | update | other
 - symptom: what the database says (run, compound_idx, compound_name, valid_candidate, is_ref_ri,
   compound_candidate rows: candidate_name, score, ri_diff, score_combined, is_best; peaks; update_run)
@@ -224,6 +228,9 @@ context, can reproduce it, find the code, write a test and fix it**:
 ```
 Name a function only if you looked at it; otherwise name the step and the files to look in.
 These go into the report (section "Processing problems") and into `processing_issues.md` (step 8).
+In the daily pipeline, the next agent (skill esper-fix) takes one `open` hand-off, fixes it on a `claude/`
+branch and opens a pull request: the hand-off is all it gets, so the `reproduce` and `suggested test` lines
+matter most. Number them `P<n>` (the next free number, never reused).
 
 ### 7. Report
 Main table, grouped by the four categories above (one sub-table or a `category` column):
@@ -251,8 +258,16 @@ open issues no longer present (fixed in esper?).
   step 6 hand-off per problem, updated in place (`seen in`, new evidence), never duplicated. Mark one
   `fixed?` when it is no longer seen after a software change, and remove it after ~5 runs without it.
   Move a "library/sheet issue" of findings.md here when it turns out to be the software (and the reverse).
+  The `status:` line is shared with the skill esper-fix: `open` (new), `pr: claude/<slug> (<date>)` (a fix is
+  in a pull request, see `prs.csv`: do not change it, only add `seen in`), `not reproduced (<date>): ...` or
+  `needs decision (<date>): ...` (set by esper-fix: re-check the evidence; set it back to `open` with a
+  new line of evidence if the problem is real, or move it to findings.md "Settled" if not), `fixed? (<run>)`.
+  For each `pr:` hand-off, look up its branch (`headRefName`) in `prs.json`: `MERGED` → `fixed? (merged
+  <date>, #<n>)`, then check it is gone from the runs processed since (esper must have been reinstalled
+  and the runs reprocessed); `CLOSED` without merge → `needs decision (<date>): #<n> closed without
+  merge` plus the reason from its comments / reviews, if any; `OPEN` → leave the status.
 - `runs.csv`: append `run,analysed_on,top,n_flagged,n_new_findings,report` (report = path of a
-  saved copy, if any). Save the final report to `~/.local/share/alpinac/unknowns/reports/<run>.md` (Write tool).
+  saved copy, if any). Save the final report to `~/.local/share/esper/nontarget/reports/<run>.md` (Write tool).
 - General lessons about the *method* (a new pitfall, a script bug) go into this SKILL.md
   "Known pitfalls", not into the log. Compound findings go into the log, not the skill.
 
@@ -301,3 +316,13 @@ open issues no longer present (fixed in esper?).
   A large ΔRI on a perfect spectrum is then not a mislabel; check apex vs amount over several runs.
 - In pandas `iterrows`, `row.name`, `row.first`, `row.flags`, `row.dt` are attributes/methods,
   not columns: use `row["..."]`.
+- Compounds made by the fit (`compound.source = 'fit'`, the highest compound_idx) have only `fit` peaks: `C.cmp_spec`
+  (extraction peaks only) gives them an empty spectrum, so triage shows `ms:` empty and `unnamed`. Look at their peaks
+  directly (`C.load_run` → `p[p.compound_idx == i]`). For a `fit` piece, `peak.height` is the height of the whole fitted
+  signal at its apex, not of the piece: use `fit_height` for its own size (2-MP m/z 43: height 88k, fit_height 19k).
+  Many of them are the tail of a large peak of the same mass (< 1 s away), not a compound.
+- With suspect screening, esper identifies before the fit and does not identify again after it: names and `valid` can
+  describe peaks the fit has moved away (a valid compound with `n_peaks` 0). Check `n_peaks` before trusting a name.
+- nist_CH / nist_CHON names are the file names, with or without a space after the comma (`Pentane,2,3-dimethyl-`,
+  `Hexane, 2,4-dimethyl-`); common names like 2,3-dimethylpentane are not keys. Find the key with
+  `[k for k in C.load_spectra() if "imethylpentane" in k]`.
