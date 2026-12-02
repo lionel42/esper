@@ -14,7 +14,10 @@ assigned to a target and a mass and applied to the runs:
 
 each time such a run is fitted (``fit_measurement``: ``esper process``, ``esper upload``,
 the GUI). Their peaks replace those of the default fit in the window, and keep the
-override they come from (``peak.fit_override_id``).
+override they come from (``peak.fit_override_id``). The fit of a run records the
+overrides that apply to it (``esper.provenance``): saving, changing or deleting one
+outdates the fit of the runs it applies to, fitted again by the next ``esper process``
+(the GUI fits them at once).
 
 The window and the positions are relative to the *reference rt* of the target in each
 run (``reference_rt``), so that they follow the retention time drift: the rt where the
@@ -55,7 +58,7 @@ MAX_ADD_TRIES = 3
 
 
 @dataclass(frozen=True)
-class OverrideParams:
+class FitOverrideParams:
     """The fit parameters of an override (the others: of the data directory's fit)."""
 
     peak_shape: str = "emg"
@@ -84,7 +87,7 @@ class OverrideParams:
     max_peaks: int = 0
 
     @classmethod
-    def from_config(cls, config: px.ChromatogramFitConfig) -> OverrideParams:
+    def from_config(cls, config: px.ChromatogramFitConfig) -> FitOverrideParams:
         background = config.background
         backgrounds = (
             (str(background),)
@@ -107,7 +110,7 @@ class OverrideParams:
         return json.dumps(asdict(self))
 
     @classmethod
-    def from_json(cls, text: str) -> OverrideParams:
+    def from_json(cls, text: str) -> FitOverrideParams:
         data = json.loads(text)
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         for key in ("backgrounds", "sigma_bounds", "positions"):
@@ -187,11 +190,11 @@ class FitOverride:
     # Window fitted, relative to the reference rt of the target [s]
     rt_from: float
     rt_to: float
-    params: OverrideParams = field(default_factory=OverrideParams)
+    params: FitOverrideParams = field(default_factory=FitOverrideParams)
     valid_from: str | None = None  # ISO, as measurement.acq_datetime; None: always
     valid_to: str | None = None  # included; None: no end (also future runs)
     sample_types: tuple[str, ...] | None = None  # None: all
-    override_id: int | None = None
+    fit_override_id: int | None = None
     created_at: str | None = None
     note: str | None = None
 
@@ -219,30 +222,30 @@ class FitOverride:
 # --- storage ------------------------------------------------------------------------
 
 
-def _row(override: FitOverride) -> dict:
+def _row(fit_override: FitOverride) -> dict:
     return {
-        "target": override.target,
-        "mass": float(override.mass),
-        "rt_from_s": float(override.rt_from),
-        "rt_to_s": float(override.rt_to),
-        "valid_from": override.valid_from,
-        "valid_to": override.valid_to,
+        "target": fit_override.target,
+        "mass": float(fit_override.mass),
+        "rt_from_s": float(fit_override.rt_from),
+        "rt_to_s": float(fit_override.rt_to),
+        "valid_from": fit_override.valid_from,
+        "valid_to": fit_override.valid_to,
         "sample_types": None
-        if override.sample_types is None
-        else json.dumps(list(override.sample_types)),
-        "params": override.params.to_json(),
-        "created_at": override.created_at
+        if fit_override.sample_types is None
+        else json.dumps(list(fit_override.sample_types)),
+        "params": fit_override.params.to_json(),
+        "created_at": fit_override.created_at
         or datetime.now().isoformat(timespec="seconds"),
-        "note": override.note,
+        "note": fit_override.note,
     }
 
 
-def save_override(con: sqlite3.Connection, override: FitOverride) -> int:
-    """Insert the override, or replace the one of its ``override_id``; returns its id.
+def save_fit_override(con: sqlite3.Connection, fit_override: FitOverride) -> int:
+    """Insert the override, or replace the one of its ``fit_override_id``; returns its id.
     Commits."""
-    row = _row(override)
+    row = _row(fit_override)
     with con:
-        if override.override_id is None:
+        if fit_override.fit_override_id is None:
             columns = ", ".join(row)
             cursor = con.execute(
                 f"INSERT INTO fit_override ({columns}) VALUES"
@@ -253,19 +256,20 @@ def save_override(con: sqlite3.Connection, override: FitOverride) -> int:
         assignments = ", ".join(f"{c} = ?" for c in row)
         con.execute(
             f"UPDATE fit_override SET {assignments} WHERE override_id = ?",
-            (*row.values(), int(override.override_id)),
+            (*row.values(), int(fit_override.fit_override_id)),
         )
-        return int(override.override_id)
+        return int(fit_override.fit_override_id)
 
 
-def delete_override(con: sqlite3.Connection, override_id: int) -> None:
+def delete_fit_override(con: sqlite3.Connection, fit_override_id: int) -> None:
     with con:
         con.execute(
-            "DELETE FROM fit_override WHERE override_id = ?", (int(override_id),)
+            "DELETE FROM fit_override WHERE override_id = ?",
+            (int(fit_override_id),),
         )
 
 
-def read_overrides(
+def read_fit_overrides(
     con: sqlite3.Connection, target: str | None = None
 ) -> list[FitOverride]:
     """The overrides (of a target), latest first (the one applied when several cover a
@@ -287,16 +291,16 @@ def read_overrides(
             mass=mass,
             rt_from=rt_from,
             rt_to=rt_to,
-            params=OverrideParams.from_json(params_),
+            params=FitOverrideParams.from_json(params_),
             valid_from=valid_from,
             valid_to=valid_to,
             sample_types=None if types is None else tuple(json.loads(types)),
-            override_id=override_id,
+            fit_override_id=fit_override_id,
             created_at=created_at,
             note=note,
         )
         for (
-            override_id,
+            fit_override_id,
             target_,
             mass,
             rt_from,
@@ -311,38 +315,17 @@ def read_overrides(
     ]
 
 
-def run_overrides(
-    overrides: list[FitOverride], acq_datetime, sample_type
+def run_fit_overrides(
+    fit_overrides: list[FitOverride], acq_datetime, sample_type
 ) -> list[FitOverride]:
     """The overrides applying to a run, one per (target, mass): the latest."""
     out, seen = [], set()
-    for override in overrides:  # latest first
-        key = (override.target, float(override.mass))
-        if key not in seen and override.applies(acq_datetime, sample_type):
+    for fit_override in fit_overrides:  # latest first
+        key = (fit_override.target, float(fit_override.mass))
+        if key not in seen and fit_override.applies(acq_datetime, sample_type):
             seen.add(key)
-            out.append(override)
+            out.append(fit_override)
     return out
-
-
-def runs_covered(
-    con: sqlite3.Connection, overrides: list[FitOverride]
-) -> list[tuple[int, str]]:
-    """(measurement_id, name) of the fitted runs (``FITTED_PEAK_SOURCES``) that one of
-    the overrides applies to, by acquisition time."""
-    from esper.fitting import FITTED_PEAK_SOURCES
-
-    if not overrides:
-        return []
-    sources = ", ".join(f"'{s}'" for s in FITTED_PEAK_SOURCES)
-    runs = con.execute(
-        "SELECT measurement_id, name, acq_datetime, sample_type FROM measurement"
-        f" WHERE peak_source IN ({sources}) ORDER BY acq_datetime, name"
-    ).fetchall()
-    return [
-        (mid, name)
-        for mid, name, time, sample_type in runs
-        if any(o.applies(time, sample_type) for o in overrides)
-    ]
 
 
 # --- reference rt -------------------------------------------------------------------
@@ -578,7 +561,7 @@ def fit_window(
     t: np.ndarray,
     y: np.ndarray,
     starts,
-    params: OverrideParams,
+    params: FitOverrideParams,
     base: px.ChromatogramFitConfig,
 ) -> pd.DataFrame:
     """Fit the peaks of a window of a chromatogram with the parameters of an override.
@@ -680,10 +663,10 @@ def chromatogram_window(
     return t[index], y[index]
 
 
-def override_fit(
+def fit_override_peaks(
     frame: pd.DataFrame,
     peaks: pd.DataFrame,
-    override: FitOverride,
+    fit_override: FitOverride,
     reference: float,
     base: px.ChromatogramFitConfig,
     diagnostics: bool = False,
@@ -695,24 +678,24 @@ def override_fit(
     ``DIAGNOSTIC_COLUMNS`` and the ``attrs`` of ``fit_window`` (not stored)."""
     from esper.fitting import FIT_COLUMNS, FITTED_COLUMNS
 
-    lo, hi = override.window(reference)
-    on_mass = peaks[peaks["mass"] == override.mass]
-    t, y = chromatogram_window(frame, override.mass, lo, hi)
+    lo, hi = fit_override.window(reference)
+    on_mass = peaks[peaks["mass"] == fit_override.mass]
+    t, y = chromatogram_window(frame, fit_override.mass, lo, hi)
     if on_mass.empty or len(t) == 0:
         return pd.DataFrame(columns=FITTED_COLUMNS)
     starts = (
-        override.starts(reference)
-        if override.params.positions
+        fit_override.starts(reference)
+        if fit_override.params.positions
         else on_mass.loc[on_mass["rt_s"].between(lo, hi), "rt_s"].to_numpy()
     )
-    fitted = fit_window(t, y, starts, override.params, base)
+    fitted = fit_window(t, y, starts, fit_override.params, base)
     if fitted.empty:
         return pd.DataFrame(columns=FITTED_COLUMNS)
     rt = on_mass["rt_s"].to_numpy(dtype=float)
     nearest = np.abs(fitted["rt"].to_numpy(dtype=float)[:, None] - rt[None, :]).argmin(
         axis=1
     )
-    out = fitted.assign(override_id=override.override_id).rename(
+    out = fitted.assign(fit_override_id=fit_override.fit_override_id).rename(
         columns={v: k for k, v in FIT_COLUMNS.items()}
     )
     out["peak_idx"] = on_mass.index.to_numpy()[nearest]
@@ -723,29 +706,29 @@ def override_fit(
     return out[FITTED_COLUMNS]
 
 
-def apply_overrides(
+def apply_fit_overrides(
     fitted: pd.DataFrame,
     frame: pd.DataFrame,
     peaks: pd.DataFrame,
-    overrides: list[tuple[FitOverride, float]],
+    fit_overrides: list[tuple[FitOverride, float]],
     base: px.ChromatogramFitConfig,
 ) -> pd.DataFrame:
     """The default fit of a run (``esper.fitting.fit_peaks``) with the peaks in the
-    window of each override replaced by its fit (``overrides``: with their reference
+    window of each override replaced by its fit (``fit_overrides``: with their reference
     rt in the run)."""
     parts = [fitted]
-    for override, reference in overrides:
-        lo, hi = override.window(reference)
+    for fit_override, reference in fit_overrides:
+        lo, hi = fit_override.window(reference)
         try:
-            own = override_fit(frame, peaks, override, reference, base)
+            own = fit_override_peaks(frame, peaks, fit_override, reference, base)
         except Exception:
             logger.exception(
-                f"override {override.override_id} ({override.target}, m/z"
-                f" {override.mass:g}): fit failed, the default fit kept"
+                f"override {fit_override.fit_override_id} ({fit_override.target}, m/z"
+                f" {fit_override.mass:g}): fit failed, the default fit kept"
             )
             continue
         masses = peaks["mass"].reindex(parts[0]["peak_idx"]).to_numpy()
-        replaced = (masses == override.mass) & parts[0]["fit_rt_s"].between(
+        replaced = (masses == fit_override.mass) & parts[0]["fit_rt_s"].between(
             lo, hi
         ).to_numpy()
         parts[0] = parts[0][~replaced]
@@ -774,6 +757,7 @@ def refit_runs(
     from esper.fitting import fit_measurement, fit_pool
     from esper.processing.config import read_processing_config
     from esper.processing.identification import TargetSearch
+    from esper.provenance import FIT, fit_inputs, record, run_fit_override_inputs
     from esper.target_index import TargetIndex
 
     processing = read_processing_config(data_dir)
@@ -781,12 +765,14 @@ def refit_runs(
     con = db.connect(data_dir, create=True)
     try:
         target_search = TargetSearch(TargetIndex.from_db(con), processing.target)
+        inputs = {FIT: fit_inputs(processing)}
         with fit_pool(workers) as pool:
             for i, (mid, name) in enumerate(runs):
                 if progress is not None and progress(i, name) is False:
                     break
                 try:
-                    fit_measurement(
+                    before = run_fit_override_inputs(con, mid)
+                    table = fit_measurement(
                         con,
                         mid,
                         data_dir,
@@ -795,6 +781,8 @@ def refit_runs(
                         config=processing.fit,
                         target_search=target_search,
                     )
+                    if table is not None:  # as esper process: not fitted again by it
+                        record(con, mid, inputs, [FIT], before)
                 except Exception as e:
                     logger.exception(f"{name}: fit failed")
                     failed.append((name, repr(e)))

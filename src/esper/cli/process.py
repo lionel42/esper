@@ -65,12 +65,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         " compounds are found again in all of them",
     )
     parser.add_argument(
-        "--overrides",
-        action="store_true",
-        help="also fit again the runs that a fit override applies to (made in the GUI:"
-        " right click on a compound, Refit peaks)",
-    )
-    parser.add_argument(
         "-n",
         "--dry-run",
         action="store_true",
@@ -96,7 +90,6 @@ def run(args: argparse.Namespace) -> int:
             workers=args.workers,
             method=args.method,
             compounds=args.compounds,
-            overrides=args.overrides,
             after=args.after,
             before=args.before,
             report=print,

@@ -215,11 +215,12 @@ class Processor:
             self._inputs = current_inputs(self.con, self.config)
         return self._inputs
 
-    def record(self, measurement_id: int, *parts: str) -> None:
-        """Record parts of the processing of a run as done now (``esper.provenance``)."""
+    def record(self, measurement_id: int, *parts: str, **options) -> None:
+        """Record parts of the processing of a run as done now (``esper.provenance``;
+        ``options``: ``fit_overrides``, see ``esper.provenance.record``)."""
         from esper.provenance import record
 
-        record(self.con, measurement_id, self.inputs, parts)
+        record(self.con, measurement_id, self.inputs, parts, **options)
 
     @property
     def targets(self) -> TargetIndex:
@@ -577,6 +578,9 @@ class Processor:
         self.record(mid, DETECTION, IDENTIFICATION, RETENTION_INDEX)
         if not fit:
             return peaks
+        from esper.provenance import run_fit_override_inputs
+
+        fit_overrides = run_fit_override_inputs(self.con, mid)
         table = fit_measurement(
             self.con,
             mid,
@@ -586,7 +590,7 @@ class Processor:
             self.config.fit,
             self.target_search,
         )
-        self.record(mid, FIT)
+        self.record(mid, FIT, fit_overrides=fit_overrides)
         return table
 
     def process_compounds(

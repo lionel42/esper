@@ -97,7 +97,7 @@ FIT_COLUMNS = {
     "fit_shape_height": "shape_height",
     "fit_baseline_slope": "baseline_slope",
     # the override the peak was fitted with (esper.fit_overrides), NaN: the default fit
-    "fit_override_id": "override_id",
+    "fit_override_id": "fit_override_id",
 }
 # Columns of fit_mass / fit_peaks
 FITTED_COLUMNS = ["peak_idx", *FIT_COLUMNS, "signal_height", "signal_prominence"]
@@ -156,7 +156,7 @@ def _as_fitted(
     """
     shape = (config or FIT_CONFIG).peak_shape
     fitted = fitted.assign(
-        shape=fitted.attrs.get("peak_shape", shape), override_id=np.nan
+        shape=fitted.attrs.get("peak_shape", shape), fit_override_id=np.nan
     )
     out = fitted.rename(
         columns={v: k for k, v in FIT_COLUMNS.items()} | {"peak": "peak_idx"}
@@ -1107,7 +1107,7 @@ def _fitted_table(
     chromatogram_file, method, time = inputs
     frame = pd.read_parquet(Path(data_dir) / chromatogram_file)
     fitted = fit_peaks(frame, peaks, workers, pool, config)
-    fitted = _with_overrides(con, mid, fitted, frame, peaks, config, time)
+    fitted = _with_fit_overrides(con, mid, fitted, frame, peaks, config, time)
     targets = None
     if target_search is not None and method == TARGET:
         targets = target_search.expected(names, time)
@@ -1116,7 +1116,7 @@ def _fitted_table(
     return table
 
 
-def _with_overrides(
+def _with_fit_overrides(
     con: sqlite3.Connection,
     mid: int,
     fitted: pd.DataFrame,
@@ -1126,32 +1126,35 @@ def _with_overrides(
     time,
 ) -> pd.DataFrame:
     """The fit of a run with the fit overrides that apply to it (esper.fit_overrides)."""
-    from esper import fit_overrides
+    from esper.fit_overrides import (
+        apply_fit_overrides,
+        read_fit_overrides,
+        reference_rt,
+        run_fit_overrides,
+    )
     from esper.target_index import TargetIndex
 
-    overrides = fit_overrides.read_overrides(con)
-    if not overrides:
+    fit_overrides = read_fit_overrides(con)
+    if not fit_overrides:
         return fitted
     (sample_type,) = con.execute(
         "SELECT sample_type FROM measurement WHERE measurement_id = ?", (mid,)
     ).fetchone()
-    applying = fit_overrides.run_overrides(overrides, time, sample_type)
+    applying = run_fit_overrides(fit_overrides, time, sample_type)
     if not applying:
         return fitted
     targets = TargetIndex.from_db(con)
     located = []
-    for override in applying:
-        reference = fit_overrides.reference_rt(con, mid, override.target, targets, time)
+    for fit_override in applying:
+        reference = reference_rt(con, mid, fit_override.target, targets, time)
         if reference is None:
             logger.info(
-                f"measurement {mid}: no rt of {override.target}, override"
-                f" {override.override_id} not applied"
+                f"measurement {mid}: no rt of {fit_override.target}, fit override"
+                f" {fit_override.fit_override_id} not applied"
             )
             continue
-        located.append((override, reference))
-    return fit_overrides.apply_overrides(
-        fitted, frame, peaks, located, config or FIT_CONFIG
-    )
+        located.append((fit_override, reference))
+    return apply_fit_overrides(fitted, frame, peaks, located, config or FIT_CONFIG)
 
 
 def _fit_inputs(con: sqlite3.Connection, mid: int) -> tuple:

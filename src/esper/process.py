@@ -196,10 +196,11 @@ class RunProcessing:
         from esper.fitting import fit_measurement
         from esper.fitting import summary as fit_summary
         from esper.provenance import FIT as FIT_PART
-        from esper.provenance import record
+        from esper.provenance import record, run_fit_override_inputs
 
         label = self._label(name)
         try:
+            fit_overrides = run_fit_override_inputs(self.con, mid)
             table = fit_measurement(
                 self.con,
                 mid,
@@ -210,7 +211,7 @@ class RunProcessing:
                 target_search=self.target_search,
             )
             if table is not None:
-                record(self.con, mid, self.inputs, [FIT_PART])
+                record(self.con, mid, self.inputs, [FIT_PART], fit_overrides)
                 dropped = self._drop_unfitted(mid)
         except Exception as e:
             logger.exception(f"{label} fit failed")
@@ -285,7 +286,6 @@ def to_run(
     method: str | None,
     steps: set[str],
     force: bool = False,
-    overrides: bool = False,
     compounds: bool = False,
     outdated: dict[int, set[str]] | None = None,
     redo: set[str] | None = None,
@@ -295,8 +295,7 @@ def to_run(
     The peaks (``method``): of the runs without, or whose peaks esper found with
     another method (all of those found by esper if ``force``), fitted with them if
     ``FIT`` is a step. The fit alone: of the runs not fitted, or fitted by an older
-    esper (all if ``force``), and those a fit override applies to (``overrides``); not
-    with ``compounds`` (only their compounds are processed, peaks and fit). The
+    esper (all if ``force``); not with ``compounds`` (only their compounds are processed, peaks and fit). The
     identification alone (``IDENTIFY``) and the retention indices alone (``RI``): of all
     the runs whose peaks esper found with ``method`` (and not found again here). The runs
     whose processing is outdated (``outdated``: measurement_id -> its parts, see
@@ -333,12 +332,7 @@ def to_run(
         if again:
             todo.setdefault(mid, set()).update(again)
     if FIT in steps and not compounds:
-        fits = to_fit(con, force)
-        if overrides and not force:
-            from esper.fit_overrides import read_overrides, runs_covered
-
-            fits += runs_covered(con, read_overrides(con))
-        for mid, _ in fits:
+        for mid, _ in to_fit(con, force):
             todo.setdefault(mid, set()).add(FIT)
     return [
         (mid, name, todo[mid])
@@ -423,7 +417,6 @@ def process(
     workers: int | None = None,
     method: str | None = None,
     compounds: list[str] | None = None,
-    overrides: bool = False,
     after: datetime | None = None,
     before: datetime | None = None,
     report: Callable[[str], None] = logger.info,
@@ -438,16 +431,14 @@ def process(
     ``method``: declared if not yet, see :func:`esper.processing.resolve_method`),
     ``FIT``, and alone ``IDENTIFY`` (suspect screening) or ``RI``; None: both, the peaks only with a method (the runs without peaks: a
     warning). ``force``: the steps of all the runs again. ``compounds``: see
-    ``RunProcessing``. ``overrides``: also fit again the runs that a fit override
-    applies to. ``after``, ``before``: only the runs started on or after ``after`` and
+    ``RunProcessing``. ``after``, ``before``: only the runs started on or after ``after`` and
     before ``before`` (see ``esper.sources.in_dates``). ``report``: the progress, one
     line each (see ``RunProcessing``). ``dry_run``: only report the runs and their steps
     (and why, for the outdated ones), nothing processed.
 
     Raises ProcessingConfigError (before anything is written) without a method for the
     ``PEAKS`` asked or ``compounds``, with ``compounds`` but not the ``PEAKS`` step or
-    not targets (``Processor.target_names``), with ``overrides`` but not the fit alone
-    (``compounds``, or no ``FIT`` step), or with a ``method`` the runs do not use
+    not targets (``Processor.target_names``), or with a ``method`` the runs do not use
     (``check_method``).
     """
     from esper.fitting import fit_pool
@@ -480,10 +471,6 @@ def process(
             f"--steps {RI}: {data_dir} uses no retention indices"
             " (processing: retention_index)"
         )
-    if overrides and (compounds or FIT not in steps):
-        raise ProcessingConfigError(
-            "--overrides: fits whole runs again, needs the fit step and no --compounds"
-        )
     # create: brings an older schema up to date
     # a dry run writes nothing (not even a schema upgrade)
     con = db.connect(data_dir, readonly=dry_run, create=not dry_run)
@@ -501,9 +488,7 @@ def process(
         }
         todo = [
             run
-            for run in to_run(
-                con, config.method, steps, force, overrides, compounds, old, redo
-            )
+            for run in to_run(con, config.method, steps, force, compounds, old, redo)
             if in_dates(run[1], after, before)
         ]
         runs.width = name_width(name for _, name, _ in todo)

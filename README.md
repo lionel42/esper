@@ -104,14 +104,15 @@ not fitted yet, or all of them with `-f`. Its options:
 - `--compounds NAME [NAME ...]`: the peaks of these targets only (target search), the other
   compounds of each run kept (as `esper upload --compounds`);
 - `--after DATE`, `--before DATE`: only the runs started between;
-- `--overrides`: also refit the runs that a fit override of the GUI applies to;
 
 Each run records what its processing was made from (`esper.provenance`, table
 `measurement_provenance`): per part (detection, identification, retention index, fit) its
-config, the targets, the library spectra matched, the RI references and the code version of
-the part. When these change, the run is outdated and `esper process` redoes the steps of the
+config, the targets, the library spectra matched, the RI references, the fit overrides that
+apply to the run (made in the GUI: right click on a compound, *Refit peaks*) and the code
+version of the part. When these change, the run is outdated and `esper process` redoes the steps of the
 changed parts only (e.g. a new library spectrum: `identify`; another detection threshold:
-`peaks` and `fit`). Runs processed before this existed are not known to be outdated
+`peaks` and `fit`; a fit override saved, changed or deleted: `fit` of the runs it applies
+to, which the GUI fits at once, the rest if stopped by the next `esper process`). Runs processed before this existed are not known to be outdated
 (`-f` processes them again).
 
 The method and the parameters of each step belong to the data directory: see `processing:`

@@ -449,7 +449,7 @@ CREATE TABLE IF NOT EXISTS fit_override (
     valid_from          TEXT,                   -- ISO, as measurement.acq_datetime
     valid_to            TEXT,                   -- included
     sample_types        TEXT,                   -- JSON list, NULL: all
-    params              TEXT NOT NULL,          -- JSON, esper.fit_overrides.OverrideParams
+    params              TEXT NOT NULL,          -- JSON, esper.fit_overrides.FitOverrideParams
     created_at          TEXT NOT NULL,
     note                TEXT
 );

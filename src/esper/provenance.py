@@ -10,7 +10,9 @@ versions and when it was done:
   targets (their tables, not their RIs) and, with suspect screening, the library spectra
   matched (the content of their files); ``IDENTIFICATION_VERSION``;
 - ``retention_index`` (if used): the ``ri:`` config, the references and the target RIs;
-- ``fit``: the fit config and ``esper.fitting.FIT_VERSION``.
+- ``fit``: the fit config and ``esper.fitting.FIT_VERSION``; and, of a run that fit overrides
+  apply to (``esper.fit_overrides``), what they fit (``fit_override_inputs``): saving,
+  changing or deleting an override outdates the fit of the runs it applies to.
 
 A part is outdated when the hash of its inputs now differs from the recorded one; a run
 without a record of a part (processed before provenance existed) is not known to be
@@ -133,14 +135,20 @@ def library_hash(suspect, names: set[str] | None) -> str:
     return digest.hexdigest()[:16]
 
 
+def fit_inputs(config) -> dict:
+    """The inputs of the fit of the data directory (``config``: its
+    ``ProcessingConfig``), without the overrides of each run (``with_fit_overrides``)."""
+    from esper.fitting import FIT_VERSION
+
+    return {"version": FIT_VERSION, "fit": plain(config.fit)}
+
+
 def current_inputs(con: sqlite3.Connection, config) -> dict[str, dict]:
     """The inputs of each part of the processing of the data directory now (``config``:
     its ``ProcessingConfig``): the fit only without a method. Without the identification
     if the libraries of suspect screening cannot be read (``LibrariesUnavailable``,
     warned): not known then (no run is outdated by it, none recorded with it)."""
-    from esper.fitting import FIT_VERSION
-
-    inputs = {FIT: {"version": FIT_VERSION, "fit": plain(config.fit)}}
+    inputs = {FIT: fit_inputs(config)}
     if config.method is None:
         return inputs
     inputs[DETECTION] = {
@@ -182,6 +190,62 @@ def current_inputs(con: sqlite3.Connection, config) -> dict[str, dict]:
     return inputs
 
 
+def _fit_override_input(fit_override) -> dict:
+    """What an override changes in the fit (not when it applies: valid_from, valid_to,
+    sample_types; nor its id, date or note)."""
+    return {
+        "target": fit_override.target,
+        "mass": float(fit_override.mass),
+        "rt_from_s": float(fit_override.rt_from),
+        "rt_to_s": float(fit_override.rt_to),
+        "params": plain(fit_override.params),
+    }
+
+
+def fit_override_inputs(
+    con: sqlite3.Connection, measurement_id: int | None = None
+) -> dict[int, list[dict]]:
+    """measurement_id -> the fit overrides that apply to the run (``_fit_override_input``,
+    sorted), of the runs with some (``measurement_id``: of that run only)."""
+    from esper.fit_overrides import read_fit_overrides, run_fit_overrides
+
+    fit_overrides = read_fit_overrides(con)
+    if not fit_overrides:
+        return {}
+    where, params = (
+        ("", ())
+        if measurement_id is None
+        else (" WHERE measurement_id = ?", (int(measurement_id),))
+    )
+    out = {}
+    for mid, time, sample_type in con.execute(
+        f"SELECT measurement_id, acq_datetime, sample_type FROM measurement{where}",
+        params,
+    ):
+        applying = run_fit_overrides(fit_overrides, time, sample_type)
+        if applying:
+            out[int(mid)] = sorted(
+                (_fit_override_input(o) for o in applying),
+                key=lambda o: (o["target"], o["mass"]),
+            )
+    return out
+
+
+def run_fit_override_inputs(
+    con: sqlite3.Connection, measurement_id: int
+) -> list[dict] | None:
+    """The fit overrides that apply to a run now (``fit_override_inputs``), None if
+    none: read before fitting it, for ``record``."""
+    return fit_override_inputs(con, measurement_id).get(int(measurement_id))
+
+
+def with_fit_overrides(fit: dict, fit_overrides: list[dict] | None) -> dict:
+    """The inputs of the fit of a run: ``fit`` (of the data directory, ``fit_inputs``)
+    and the overrides that apply to the run (none: ``fit`` as it is, the hash of the
+    runs without overrides unchanged)."""
+    return {**fit, "fit_overrides": fit_overrides} if fit_overrides else fit
+
+
 def versions() -> dict[str, str]:
     """The versions of the packages of the processing."""
     import peaxart
@@ -191,11 +255,25 @@ def versions() -> dict[str, str]:
     return {"esper": esper.__version__, "peaxart": peaxart.__version__}
 
 
+_NOW = object()
+
+
 def record(
-    con: sqlite3.Connection, measurement_id: int, inputs: dict[str, dict], parts
+    con: sqlite3.Connection,
+    measurement_id: int,
+    inputs: dict[str, dict],
+    parts,
+    fit_overrides=_NOW,
 ) -> None:
     """Record ``parts`` of the processing of a run as done now with ``inputs`` (those of
-    ``current_inputs``; a part without inputs is skipped). Single transaction."""
+    ``current_inputs``; a part without inputs is skipped). The fit with the overrides
+    that apply to the run, ``fit_overrides``: those read before fitting it
+    (``run_fit_override_inputs``; one saved meanwhile then outdates the fit), default
+    those of now. Single transaction."""
+    if FIT in parts and FIT in inputs:
+        if fit_overrides is _NOW:
+            fit_overrides = run_fit_override_inputs(con, measurement_id)
+        inputs = {**inputs, FIT: with_fit_overrides(inputs[FIT], fit_overrides)}
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     package_versions = json.dumps(versions(), sort_keys=True)
     rows = [
@@ -230,16 +308,60 @@ def forget(con: sqlite3.Connection, measurement_id: int, parts=PARTS) -> None:
 
 def outdated(con: sqlite3.Connection, inputs: dict[str, dict]) -> dict[int, set[str]]:
     """measurement_id -> its parts recorded with other inputs than ``inputs`` (those of
-    ``current_inputs``); the runs without a record of a part are not in it."""
+    ``current_inputs``; the fit with the overrides that apply to each run, see
+    ``fit_override_inputs``); the runs without a record of a part are not in it, but
+    for the fit overrides: the fitted runs without a record of their fit (fitted before
+    provenance existed) that an override applies to, or whose peaks were fitted with
+    one (since deleted, or changed), have their fit outdated."""
     if not db.table_columns(con, "measurement_provenance"):
         return {}
     now = {part: input_hash(value) for part, value in inputs.items()}
+    fit_overrides = fit_override_inputs(con) if FIT in inputs else {}
+    fit_now = {
+        mid: input_hash(with_fit_overrides(inputs[FIT], run))
+        for mid, run in fit_overrides.items()
+    }
     out: dict[int, set[str]] = {}
     for mid, part, recorded in con.execute(
         "SELECT measurement_id, part, input_hash FROM measurement_provenance"
     ):
-        if part in now and recorded != now[part]:
-            out.setdefault(int(mid), set()).add(part)
+        mid = int(mid)
+        expected = fit_now.get(mid, now.get(part)) if part == FIT else now.get(part)
+        if expected is not None and recorded != expected:
+            out.setdefault(mid, set()).add(part)
+    if FIT in inputs:
+        for mid in _unrecorded_with_fit_overrides(con, set(fit_overrides)):
+            out.setdefault(mid, set()).add(FIT)
+    return out
+
+
+def _unrecorded_with_fit_overrides(
+    con: sqlite3.Connection, covered: set[int]
+) -> set[int]:
+    """The fitted runs without a record of their fit that a fit override applies to
+    (``covered``) or whose peaks were fitted with one."""
+    unrecorded = {
+        mid
+        for (mid,) in con.execute(
+            "SELECT measurement_id FROM measurement WHERE fit_version IS NOT NULL"
+            " AND measurement_id NOT IN (SELECT measurement_id FROM"
+            " measurement_provenance WHERE part = ?)",
+            (FIT,),
+        )
+    }
+    if not unrecorded:
+        return set()
+    out = unrecorded & covered
+    if "fit_override_id" in db.table_columns(con, "peak"):
+        marks = ", ".join("?" * len(unrecorded))
+        out |= {
+            mid
+            for (mid,) in con.execute(
+                "SELECT DISTINCT measurement_id FROM peak WHERE fit_override_id IS NOT"
+                f" NULL AND measurement_id IN ({marks})",
+                tuple(unrecorded),
+            )
+        }
     return out
 
 

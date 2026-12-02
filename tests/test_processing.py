@@ -416,7 +416,6 @@ def test_esper_process(data_dir, capsys, caplog):
     # checked before the method is declared
     args = ("--method", "target", "--compounds", "CF4")
     assert "needs the peaks step" in refused(*args, "--steps", "fit")
-    assert "--overrides" in refused(*args, "--overrides")
     assert "target search" in refused("--method", "suspect", "--compounds", "CF4")
     assert "not targets: CF-4" in refused("--method", "target", "--compounds", "CF-4")
     assert read_processing_config(data_dir).method is None

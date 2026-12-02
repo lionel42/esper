@@ -50,14 +50,14 @@ from esper import db
 from esper.fit_overrides import (
     DEFAULT_SIGMA_RANGE_S,
     FitOverride,
-    OverrideParams,
-    delete_override,
-    override_fit,
-    read_overrides,
+    FitOverrideParams,
+    delete_fit_override,
+    fit_override_peaks,
+    read_fit_overrides,
     reference_rt,
     refit_runs,
-    run_overrides,
-    save_override,
+    run_fit_overrides,
+    save_fit_override,
 )
 from esper.fitting import FITTED_PEAK_SOURCES, extraction
 from esper.gui.data import EsperData
@@ -460,7 +460,7 @@ class RefitDialog(QDialog):
         form.addRow("Max iterations:", self.max_iterations)
         defaults = QPushButton("Data directory's fit")
         defaults.clicked.connect(
-            lambda: self._fill_params(OverrideParams.from_config(self.base))
+            lambda: self._fill_params(FitOverrideParams.from_config(self.base))
         )
         form.addRow(defaults)
         return box
@@ -595,11 +595,11 @@ class RefitDialog(QDialog):
         if self.target is None:
             return None
         sample_type = self.data.measurements.at[self.measurement_id, "sample_type"]
-        for override in run_overrides(
-            read_overrides(self.data.con, self.target), self.run_time, sample_type
+        for fit_override in run_fit_overrides(
+            read_fit_overrides(self.data.con, self.target), self.run_time, sample_type
         ):
-            if float(override.mass) == float(mass):
-                return override
+            if float(fit_override.mass) == float(mass):
+                return fit_override
         return None
 
     def relative(self) -> tuple[float, float, list[float]]:
@@ -614,9 +614,9 @@ class RefitDialog(QDialog):
             [p - reference for p in sorted(self._positions)],
         )
 
-    def params(self) -> OverrideParams:
+    def params(self) -> FitOverrideParams:
         """The fit parameters of the dialog, positions relative to the reference rt."""
-        return OverrideParams(
+        return FitOverrideParams(
             peak_shape=self.shape.currentText(),
             backgrounds=tuple(
                 name
@@ -651,7 +651,7 @@ class RefitDialog(QDialog):
             else tuple(checked),
         }
 
-    def override(self, mass, override_id=None) -> FitOverride:
+    def fit_override(self, mass, fit_override_id=None) -> FitOverride:
         """The override of the dialog on ``mass`` (window relative to the reference)."""
         lo, hi, _ = self.relative()
         return FitOverride(
@@ -660,12 +660,12 @@ class RefitDialog(QDialog):
             rt_from=round(lo, 3),
             rt_to=round(hi, 3),
             params=self.params(),
-            override_id=override_id,
+            fit_override_id=fit_override_id,
             **self._scope(),
         )
 
-    def _runs(self, overrides: list[FitOverride]) -> list[tuple[int, str]]:
-        """(measurement_id, name) of the fitted runs that one of ``overrides`` applies to."""
+    def _runs(self, fit_overrides: list[FitOverride]) -> list[tuple[int, str]]:
+        """(measurement_id, name) of the fitted runs that one of ``fit_overrides`` applies to."""
         runs = self.data.measurements
         if "peak_source" in runs:
             runs = runs[runs["peak_source"].isin(FITTED_PEAK_SOURCES)]
@@ -673,13 +673,14 @@ class RefitDialog(QDialog):
             (int(mid), row["name"])
             for mid, row in runs.iterrows()
             if any(
-                o.applies(row["acq_datetime"], row["sample_type"]) for o in overrides
+                o.applies(row["acq_datetime"], row["sample_type"])
+                for o in fit_overrides
             )
         ]
 
     # --- filling --------------------------------------------------------------------
 
-    def _fill_params(self, params: OverrideParams) -> None:
+    def _fill_params(self, params: FitOverrideParams) -> None:
         self.shape.setCurrentText(str(params.peak_shape))
         for name, check in self.background_checks.items():
             check.setChecked(name in params.backgrounds)
@@ -693,17 +694,18 @@ class RefitDialog(QDialog):
         self.min_peaks.setValue(params.min_peaks)
         self.max_peaks.setValue(params.max_peaks)
 
-    def _fill_scope(self, override: FitOverride) -> None:
-        self.from_all.setChecked(override.valid_from is None)
-        if override.valid_from is not None:
-            self.from_run.set_current(self._run_at(override.valid_from, after=True))
-        self.to_open.setChecked(override.valid_to is None)
-        if override.valid_to is not None:
-            self.to_run.set_current(self._run_at(override.valid_to, after=False))
+    def _fill_scope(self, fit_override: FitOverride) -> None:
+        self.from_all.setChecked(fit_override.valid_from is None)
+        if fit_override.valid_from is not None:
+            self.from_run.set_current(self._run_at(fit_override.valid_from, after=True))
+        self.to_open.setChecked(fit_override.valid_to is None)
+        if fit_override.valid_to is not None:
+            self.to_run.set_current(self._run_at(fit_override.valid_to, after=False))
         for i in range(self.type_list.count()):
             item = self.type_list.item(i)
             shown = (
-                override.sample_types is None or item.text() in override.sample_types
+                fit_override.sample_types is None
+                or item.text() in fit_override.sample_types
             )
             item.setCheckState(
                 Qt.CheckState.Checked if shown else Qt.CheckState.Unchecked
@@ -805,7 +807,9 @@ class RefitDialog(QDialog):
         self.delete_button.setEnabled(bool(existing))
         self.existing_label.setText(
             "Overrides applying to this run, replaced when saved: "
-            + ", ".join(f"#{o.override_id} ({mass_label(o.mass)})" for o in existing)
+            + ", ".join(
+                f"#{o.fit_override_id} ({mass_label(o.mass)})" for o in existing
+            )
             if existing
             else "No override of these masses applies to this run yet."
         )
@@ -814,18 +818,18 @@ class RefitDialog(QDialog):
         self._update_count()
         self._on_preview_mass()
 
-    def _load(self, override: FitOverride | None) -> None:
+    def _load(self, fit_override: FitOverride | None) -> None:
         """The dialog from an override, else from the fit of the data directory."""
-        if override is None or self.reference is None:
-            self._fill_params(OverrideParams.from_config(self.base))
+        if fit_override is None or self.reference is None:
+            self._fill_params(FitOverrideParams.from_config(self.base))
             lo, hi = self._default_window()
             self._set_window(lo, hi)
             self._set_positions([])
             return
-        self._fill_params(override.params)
-        self._fill_scope(override)
-        self._set_window(*override.window(self.reference))
-        self._set_positions(list(override.starts(self.reference)))
+        self._fill_params(fit_override.params)
+        self._fill_scope(fit_override)
+        self._set_window(*fit_override.window(self.reference))
+        self._set_positions(list(fit_override.starts(self.reference)))
 
     def _update_count(self) -> None:
         if not hasattr(self, "count_label") or self.target is None:
@@ -833,7 +837,7 @@ class RefitDialog(QDialog):
         if self.reference is None and self._relative is None:
             self.count_label.setText("")
             return
-        runs = self._runs([self.override(m) for m in self.masses()])
+        runs = self._runs([self.fit_override(m) for m in self.masses()])
         self.count_label.setText(f"<b>{len(runs)}</b> fitted runs")
         self._fill_preview_runs(runs)
 
@@ -980,10 +984,10 @@ class RefitDialog(QDialog):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            fitted = override_fit(
+            fitted = fit_override_peaks(
                 frame,
                 peaks,
-                self.override(mass),
+                self.fit_override(mass),
                 self.reference,
                 self.base,
                 diagnostics=True,
@@ -1073,7 +1077,7 @@ class RefitDialog(QDialog):
             return
         old = {m: self._existing(m) for m in masses}
         new = [
-            self.override(m, None if old[m] is None else old[m].override_id)
+            self.fit_override(m, None if old[m] is None else old[m].fit_override_id)
             for m in masses
         ]
         runs = self._runs(new + [o for o in old.values() if o is not None])
@@ -1091,8 +1095,8 @@ class RefitDialog(QDialog):
             return
         con = db.connect(self.data.data_dir, create=True)  # schema with fit_override
         try:
-            for override in new:
-                save_override(con, override)
+            for fit_override in new:
+                save_fit_override(con, fit_override)
         finally:
             con.close()
         self._refit(runs)
@@ -1106,15 +1110,17 @@ class RefitDialog(QDialog):
             self,
             "Delete the fit override",
             "Delete "
-            + ", ".join(f"#{o.override_id} ({mass_label(o.mass)})" for o in existing)
+            + ", ".join(
+                f"#{o.fit_override_id} ({mass_label(o.mass)})" for o in existing
+            )
             + f" and fit again the {len(runs)} run(s) it applied to (default fit)?",
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
         con = db.connect(self.data.data_dir, create=True)
         try:
-            for override in existing:
-                delete_override(con, override.override_id)
+            for fit_override in existing:
+                delete_fit_override(con, fit_override.fit_override_id)
         finally:
             con.close()
         self._refit(runs)
@@ -1139,7 +1145,7 @@ class RefitDialog(QDialog):
         if len(done) + len(failed) < len(runs):
             message += (
                 "\nStopped: the others keep their fit until fitted again"
-                " (esper process --overrides)."
+                " (esper process: their fit is outdated)."
             )
         if failed:
             message += "\nFailed: " + ", ".join(name for name, _ in failed)
