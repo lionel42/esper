@@ -95,9 +95,8 @@ def set_time_axis(plot: pg.PlotWidget, side: str, time: bool) -> None:
 def time_values(df: pd.DataFrame, column: str = "acq_datetime") -> np.ndarray:
     """A time column (default: the acquisition time) as seconds since epoch, for a
     DateAxisItem."""
-    return ((df[column] - pd.Timestamp(0)) / pd.Timedelta(seconds=1)).to_numpy(
-        dtype=float
-    )
+    times = df[column].to_numpy(dtype="datetime64[ns]")
+    return (times - np.datetime64(0, "ns")) / np.timedelta64(1, "s")
 
 
 def centered_text(html: str, anchor=(0.5, 0)) -> pg.TextItem:
