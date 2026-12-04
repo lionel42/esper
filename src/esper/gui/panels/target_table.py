@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QMenu
+from PySide6.QtWidgets import QMenu
 
 from esper.gui.data import EsperData
-from esper.gui.panels.table import Column, TablePanel, bool_color
+from esper.gui.panels.table import Column, RowFilter, TablePanel, bool_color
 from esper.gui.refit_dialog import RefitDialog
 from esper.gui.selection import Selection
 
@@ -48,26 +48,26 @@ class TargetTablePanel(TablePanel):
         Column("chemical_name", "chemical name"),
     ]
 
-    def __init__(self, data: EsperData, selection: Selection, parent=None) -> None:
-        super().__init__(data, selection, parent)
-        self.targets_only = QCheckBox("targets only")
-        self.targets_only.setToolTip(
+    filters = [
+        RowFilter(
+            "is_target",
+            "Targets (no suspects)",
             "Only the targets with an expected position (retention index or expected "
-            "rt), not the suspects known only by their spectrum"
-        )
-        self.found_only = QCheckBox("found")
-        self.found_only.setToolTip("Only the targets found in this measurement")
-        self.ri_refs_only = QCheckBox("RI refs")
-        self.ri_refs_only.setToolTip(
+            "rt), not the suspects known only by their spectrum",
+        ),
+        RowFilter("found", "Found in this run", "Only the targets found in this run"),
+        RowFilter(
+            "is_ref_ri",
+            "RI references",
             "Only the retention index references (calibrants) of the data directory"
-            " (esper ri-refs)"
-        )
-        self.ri_refs_only.setVisible(bool(self.data.ri_reference_targets))
-        for check in (self.targets_only, self.found_only, self.ri_refs_only):
-            check.toggled.connect(lambda _: self.refilter())
-        self.toolbar.insertWidget(1, self.targets_only)
-        self.toolbar.insertWidget(2, self.found_only)
-        self.toolbar.insertWidget(3, self.ri_refs_only)
+            " (esper ri-refs)",
+        ),
+    ]
+
+    def __init__(self, data: EsperData, selection: Selection, parent=None) -> None:
+        if not data.ri_reference_targets:
+            self.filters = [f for f in self.filters if f.column != "is_ref_ri"]
+        super().__init__(data, selection, parent)
         if self.data.targets.empty:
             self.filter_edit.setPlaceholderText(
                 "No targets, import them with: esper targets (GCwerks: esper upload)"
@@ -77,6 +77,7 @@ class TargetTablePanel(TablePanel):
         df = self.data.targets.copy()
         df["name"] = df.index
         df["ions"] = df["masses"].apply(lambda m: ", ".join(map(str, m)))
+        df["is_ref_ri"] = df.index.isin(self.data.ri_reference_targets)
         mid = self.selection.measurement_id
         if mid is None or df.empty:
             df["expected_rt"] = float("nan")
@@ -96,15 +97,6 @@ class TargetTablePanel(TablePanel):
             ", ".join(map(str, self.data.target_masses(mid, t))) for t in df.index
         ]
         df["found"] = df.index.isin(self.data.targets_found(mid))
-        return df
-
-    def filter_rows(self, df: pd.DataFrame) -> pd.DataFrame:
-        if self.targets_only.isChecked() and len(df):
-            df = df[df["is_target"]]
-        if self.found_only.isChecked() and len(df):
-            df = df[df["found"]]
-        if self.ri_refs_only.isChecked() and len(df):
-            df = df[df.index.isin(self.data.ri_reference_targets)]
         return df
 
     def add_context_actions(self, menu: QMenu, key) -> None:

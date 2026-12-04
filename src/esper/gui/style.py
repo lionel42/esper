@@ -1,10 +1,11 @@
-"""Plot symbols and colors shared by the views."""
+"""Plot symbols, colors and icons shared by the views."""
 
 from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtGui import QColor, QPainterPath
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap, QPolygonF
 
 
 def _cross() -> QPainterPath:
@@ -18,6 +19,24 @@ def _cross() -> QPainterPath:
 
 
 CROSS = _cross()
+
+# Outline of a funnel in a 16 x 16 square
+_FUNNEL = [(1.5, 2.5), (14.5, 2.5), (9.5, 8.5), (9.5, 14), (6.5, 12.5), (6.5, 8.5)]
+
+
+def funnel_icon(color: QColor | str, size: int = 32) -> QIcon:
+    """A funnel (filter) of one color, drawn at ``size`` pixels (scaled down)."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    scale = size / 16
+    painter.drawPolygon(QPolygonF([QPointF(x * scale, y * scale) for x, y in _FUNNEL]))
+    painter.end()
+    return QIcon(pixmap)
+
 
 # Unrelated series (masses in the search view, run types not in RUNTYPE_COLORS): readable
 # on white and unlike the run type colors

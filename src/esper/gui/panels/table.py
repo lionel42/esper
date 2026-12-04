@@ -36,6 +36,7 @@ from esper.gui.data import EsperData
 from esper.gui.panels.base import BasePanel
 from esper.gui.selection import Selection
 from esper.gui.style import QUALITY_COLORS, RI_DIFF_THRESHOLDS, SCORE_THRESHOLDS
+from esper.gui.widgets import FilterButton
 
 SORT_ROLE = Qt.ItemDataRole.UserRole
 ROW_HEIGHT = 20
@@ -102,6 +103,21 @@ class Column:
         if self.fmt:
             return self.fmt.format(value)
         return str(value)
+
+
+@dataclass
+class RowFilter:
+    """A filter of a table panel (a checkbox of its filter menu, "Show only"): checked,
+    only the rows whose ``column`` of the loaded DataFrame is true (missing: false) are
+    shown. ``label``: what is kept, in sentence case and a few words ("Valid
+    candidates"); ``tooltip``: "Only the ..." with the details."""
+
+    column: str
+    label: str
+    tooltip: str = ""
+
+    def keep(self, df: pd.DataFrame) -> pd.Series:
+        return df[self.column].fillna(False).astype(bool)
 
 
 class DataFrameModel(QAbstractTableModel):
@@ -205,7 +221,8 @@ class TablePanel(BasePanel):
     - ``current_key()``: key of the item matching the selection (or None)
     - ``select(key)``: update the selection when a row is chosen
 
-    and may override ``filter_rows`` and ``add_context_actions``, and add
+    and may define ``filters`` (the menu of the funnel button of the toolbar,
+    ``RowFilter``; its checkboxes: ``filter_checks``), override ``filter_rows`` and ``add_context_actions``, and add
     widgets to ``self.toolbar``. With ``multi_select``, several rows can be
     selected (ctrl/shift click): they implement ``current_keys()`` and
     ``select_many(keys)`` too.
@@ -216,6 +233,8 @@ class TablePanel(BasePanel):
     """
 
     columns: list[Column] = []
+    # Filters of the funnel menu that keep only some of the loaded rows
+    filters: list[RowFilter] = []
     follows: set[str] = set()
     # Initial sorting: (key of the column, order)
     default_sort: tuple[str, Qt.SortOrder] | None = None
@@ -280,6 +299,15 @@ class TablePanel(BasePanel):
 
         self.toolbar = QHBoxLayout()
         self.toolbar.addWidget(self.filter_edit, 1)
+        # the checkboxes of the filters, by their column
+        self.filter_checks = {}
+        if self.filters:
+            self.filter_button = FilterButton(
+                [(f.column, f.label, f.tooltip) for f in self.filters], parent=self
+            )
+            self.filter_button.changed.connect(self.refilter)
+            self.filter_checks = self.filter_button.checks
+            self.toolbar.addWidget(self.filter_button)
         self.toolbar.addWidget(self.count_label)
 
         layout = QVBoxLayout(self)
@@ -308,7 +336,10 @@ class TablePanel(BasePanel):
         raise NotImplementedError
 
     def filter_rows(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Extra filtering of the loaded rows (e.g. by a checkbox in the toolbar)."""
+        """The loaded rows shown: those kept by the checked ``filters``."""
+        for row_filter in self.filters:
+            if len(df) and self.filter_checks[row_filter.column].isChecked():
+                df = df[row_filter.keep(df)]
         return df
 
     def add_context_actions(self, menu: QMenu, key) -> None:

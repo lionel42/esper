@@ -6,13 +6,19 @@ import sqlite3
 
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QCheckBox, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from esper import db
 from esper.gui.data import EsperData
 from esper.gui.identification_dialog import IdentificationDialog
 from esper.gui.labels import compound_label
-from esper.gui.panels.table import Column, TablePanel, bool_color, score_color
+from esper.gui.panels.table import (
+    Column,
+    RowFilter,
+    TablePanel,
+    bool_color,
+    score_color,
+)
 from esper.gui.references import identification_candidate
 from esper.gui.refit_dialog import RefitDialog
 from esper.gui.selection import Selection
@@ -102,20 +108,30 @@ class CompoundTablePanel(TablePanel):
         ),
     ]
 
+    filters = [
+        RowFilter(
+            "valid_candidate",
+            "Valid candidates",
+            "Only the compounds identified as a valid candidate",
+        ),
+        RowFilter(
+            "unidentified",
+            "Not identified",
+            "Only the compounds without a name (shown as #index)",
+        ),
+        RowFilter(
+            "is_ref_ri",
+            "RI references",
+            "Only the retention index references (calibrants) found in this run",
+        ),
+    ]
+
     def __init__(self, data: EsperData, selection: Selection, parent=None) -> None:
-        # the columns of what identifies the compounds in this data directory
+        # the columns and filters of what identifies the compounds in this data directory
         self.columns = shown_columns(self.columns, data.processing)
+        if not data.processing.uses_retention_index:
+            self.filters = [f for f in self.filters if f.column != "is_ref_ri"]
         super().__init__(data, selection, parent)
-        self.valid_only = QCheckBox("valid only")
-        self.valid_only.toggled.connect(lambda _: self.refilter())
-        self.toolbar.insertWidget(1, self.valid_only)
-        self.ri_refs_only = QCheckBox("RI refs")
-        self.ri_refs_only.setToolTip(
-            "Only the retention index references (calibrants) found in this measurement"
-        )
-        self.ri_refs_only.toggled.connect(lambda _: self.refilter())
-        self.ri_refs_only.setVisible(data.processing.uses_retention_index)
-        self.toolbar.insertWidget(2, self.ri_refs_only)
 
     def load(self) -> pd.DataFrame:
         mid = self.selection.measurement_id
@@ -128,6 +144,7 @@ class CompoundTablePanel(TablePanel):
         df = compounds.copy()
         df["compound_idx"] = df.index
         df["name"] = [compound_label(n, i) for i, n in df["main_name"].items()]
+        df["unidentified"] = [not isinstance(n, str) for n in df["main_name"]]
         df["n_peaks"] = grouped.size().reindex(df.index).fillna(0).astype(int)
         df["main_ion"] = self.data.main_ions(mid)
         # Pencil: identification edited by hand (identified_at is None if by alpinac)
@@ -227,13 +244,6 @@ class CompoundTablePanel(TablePanel):
             return False
         self.selection.identification_edited()
         return True
-
-    def filter_rows(self, df: pd.DataFrame) -> pd.DataFrame:
-        if self.valid_only.isChecked() and len(df):
-            df = df[df["valid_candidate"] == 1]
-        if self.ri_refs_only.isChecked() and len(df):
-            df = df[df["is_ref_ri"] == 1]
-        return df
 
     def current_key(self):
         return self.selection.compound_idx
