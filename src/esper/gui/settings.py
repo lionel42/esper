@@ -129,6 +129,8 @@ def _choice(value, default: StrEnum) -> StrEnum:
 class Settings:
     # Spectrum of the measured compounds
     spectrum_intensity: Intensity = Intensity.PROMINENCE
+    # Spectra shown without the masses below the cutoff and the ignored masses
+    spectrum_cleaned: bool = False
     # Peak integration drawn in the chromatograms
     chromatogram_integration: Integration = Integration.FIT
     # How the chromatograms are drawn

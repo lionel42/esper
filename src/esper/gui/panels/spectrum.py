@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +22,7 @@ from esper.gui.references import current_reference
 from esper.gui.selection import Selection
 from esper.gui.settings import settings_manager
 from esper.gui.style import TARGET_COLOR
-from esper.libraries import write_jdx
+from esper.libraries import Processing, Spectrum, write_jdx
 
 # Number of most intense masses labelled with their m/z
 N_LABELS = 12
@@ -33,6 +34,10 @@ SELECTED_COLOR = "#0050c8"
 OTHER_COLOR = "#aaaaaa"
 # Top of the y axis [%], leaves room for the label of the 100 % stick
 Y_MAX = 135
+# Sticks below this [% of the highest] do not widen the x range
+RANGE_MIN_PERCENT = 1.0
+# Space left and right of the sticks [m/z]
+X_MARGIN = 3
 # Reference spectrum, mirrored below
 REFERENCE_COLOR = "#7b3fa0"
 # Number of most intense reference masses labelled
@@ -51,6 +56,8 @@ class SpectrumPanel(BasePanel):
     candidate, or the one of the identification edited by hand) is mirrored below, the library can be chosen with a right click.
     The intensity of the measured peaks is set in the settings.
     The measured spectrum can be exported with a right click.
+    Also with a right click: the full spectra, or the cleaned ones (without the
+    masses below the cutoff and the ignored masses of the settings, as matched).
     """
 
     title = "Spectrum"
@@ -99,6 +106,17 @@ class SpectrumPanel(BasePanel):
 
         menu = self.plot.getViewBox().menu
         menu.addSeparator()
+        self.cleaned_action = menu.addAction(
+            "Cleaned spectra (no cutoff / ignored masses)"
+        )
+        self.cleaned_action.setCheckable(True)
+        self.cleaned_action.setChecked(self.settings.settings.spectrum_cleaned)
+        self.cleaned_action.triggered.connect(self._set_cleaned)
+        menu.aboutToShow.connect(
+            lambda: self.cleaned_action.setChecked(
+                self.settings.settings.spectrum_cleaned
+            )
+        )
         self.library_menu = menu.addMenu("Reference library")
         self.library_menu.aboutToShow.connect(self._fill_library_menu)
         self.export_menu = menu.addMenu("Export spectrum")
@@ -120,6 +138,21 @@ class SpectrumPanel(BasePanel):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.plot)
+
+    def _set_cleaned(self, cleaned: bool) -> None:
+        """Show the cleaned spectra or the full ones (saved, ``changed`` redraws)."""
+        self.settings.update(replace(self.settings.settings, spectrum_cleaned=cleaned))
+
+    def _shown(self, spectrum: Spectrum) -> Spectrum:
+        """The spectrum as drawn: full, or without the masses below the cutoff and
+        the ignored masses (the processing before matching, not normalized)."""
+        settings = self.settings.settings
+        if not settings.spectrum_cleaned:
+            return spectrum
+        processing = Processing(
+            settings.cutoff_mass, list(settings.ignored_masses), normalize=False
+        )
+        return processing.apply(spectrum)
 
     def _on_curves_changed(self, main: Curve | None, overlays: list[Curve]) -> None:
         curves = ([main] if main is not None else []) + overlays
@@ -157,25 +190,30 @@ class SpectrumPanel(BasePanel):
                     f"{html.escape(sel.target)}: not found, expected ions"
                 )
                 if expected:
-                    self.plot.setXRange(min(expected) - 5, max(expected) + 5, padding=0)
+                    self.plot.setXRange(
+                        min(expected) - X_MARGIN, max(expected) + X_MARGIN, padding=0
+                    )
                     self.plot.setYRange(0, Y_MAX, padding=0)
             else:
                 self.title_label.setText("No compound selected")
             return
 
         compound = self.data.compounds(sel.measurement_id).loc[sel.compound_idx]
+        cleaned = "   (cleaned)" if self.settings.settings.spectrum_cleaned else ""
         self.title_label.setText(
             f"{html.escape(compound_label(compound.main_name, sel.compound_idx))}"
             f"{combined_label(sel.compound_idxs)}   rt {compound.rt_mean_s:.1f} s"
+            f"{cleaned}"
         )
         kind = self.settings.settings.spectrum_intensity
         spectrum = self.data.compound_spectrum(
             sel.measurement_id, sel.compound_idxs, kind
         )
-        if not len(spectrum) or spectrum.intensities.max() <= 0:
+        shown = self._shown(spectrum)
+        if not len(shown) or shown.intensities.max() <= 0:
             return
-        masses = spectrum.mz.astype(float)
-        values = spectrum.intensities
+        masses = shown.mz.astype(float)
+        values = shown.intensities
         intensity = 100 * values / values.max()
         self._masses = masses
         selected = masses == sel.mass
@@ -218,13 +256,17 @@ class SpectrumPanel(BasePanel):
             self.plot.addItem(label)
             self._items.append(label)
 
-        low, high = masses.min(), masses.max()
-        if expected:
-            low, high = min(low, min(expected)), max(high, max(expected))
         reference = self._draw_reference(spectrum)
+        # x range: the visible sticks and the expected ions, not the tiny peaks far
+        # out (like m/z 12-18 of the library spectra)
+        in_range = [masses[intensity >= RANGE_MIN_PERCENT], np.asarray(expected, float)]
         if reference is not None and len(reference):
-            low, high = min(low, reference.mz.min()), max(high, reference.mz.max())
-        self.plot.setXRange(low - 5, high + 5, padding=0)
+            ref = 100 * reference.intensities / reference.intensities.max()
+            in_range.append(reference.mz[ref >= RANGE_MIN_PERCENT].astype(float))
+        in_range = np.concatenate(in_range)
+        self.plot.setXRange(
+            in_range.min() - X_MARGIN, in_range.max() + X_MARGIN, padding=0
+        )
         self.plot.setYRange(-Y_MAX if reference is not None else 0, Y_MAX, padding=0)
 
     def _draw_reference(self, spectrum):
@@ -250,6 +292,10 @@ class SpectrumPanel(BasePanel):
         self.reference_label.setText(
             f"{html.escape(name)} ({library})   score {score:.3f}, {matched} matched"
         )
+        # Scored on the full spectra (the score cleans them itself)
+        reference = self._shown(reference)
+        if not len(reference) or reference.intensities.max() <= 0:
+            return None
         ref = 100 * reference.intensities / reference.intensities.max()
         x = np.repeat(reference.mz.astype(float), 2)
         y = np.column_stack([np.zeros(len(ref)), -ref]).ravel()

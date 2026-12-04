@@ -333,3 +333,29 @@ def test_compare_compounds_ratio(app, data, manager):
     )
     # Prominence sums: 10 + 5 + 20 + 50 over 50 + 10 + 20
     assert list(panel.plotted["y"]) == [85 / 80]
+
+
+def test_cleaned_spectrum(app, data, manager):
+    """The spectrum panel shows the full spectrum, or the cleaned one: without the
+    masses below the cutoff and the ignored masses."""
+    from dataclasses import replace
+
+    from esper.gui.panels.spectrum import SpectrumPanel
+    from esper.gui.selection import Selection
+
+    manager.update(
+        replace(manager.settings, libraries=[], cutoff_mass=40.0, ignored_masses=[87.0])
+    )
+    selection = Selection(data)
+    panel = SpectrumPanel(data, selection)
+    selection.select_compound(1, 0)  # CFC-12
+    panel.redraw()
+    assert sorted(panel._masses) == [35.0, 85.0, 87.0]
+    # x range: the sticks and the expected ions (85, 87, 101) with a margin
+    assert panel.plot.getViewBox().viewRange()[0] == pytest.approx([30, 106])
+    panel._set_cleaned(True)
+    assert manager.settings.spectrum_cleaned
+    panel.redraw()
+    assert list(panel._masses) == [85.0]
+    assert panel.plot.getViewBox().viewRange()[0] == pytest.approx([80, 106])
+    assert "(cleaned)" in panel.title_label.text
