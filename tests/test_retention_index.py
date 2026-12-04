@@ -165,14 +165,18 @@ def test_retention_indices_of_the_suspects():
     best5 = candidates[(candidates["compound_idx"] == 5) & (candidates["is_best"] == 1)]
     assert best5["candidate_name"].tolist() == ["R11"]
     assert abs(best5["ri_diff"].iloc[0]) < 10 and out.at[5, "valid_candidate"] == 1
-    # benzene: no rt in the target list, no RI: not identified
-    assert out.at[6, "compound_name"] == "benzene" and out.at[6, "valid_candidate"] == 0
+    # benzene: no rt in the target list, no RI: not identified, so not named (but still
+    # its best candidate)
+    assert out.at[6, "compound_name"] is None and out.at[6, "valid_candidate"] == 0
+    best6 = candidates[(candidates["compound_idx"] == 6) & (candidates["is_best"] == 1)]
+    assert best6["candidate_name"].tolist() == ["benzene"]
     # without references: no RI, no compound identified by suspect screening
     out, _, found = retention_indices(
         compounds, candidates, _enabled(REFS).iloc[:0], targets
     )
     assert found.empty and out["retention_index"].isna().all()
     assert out["valid_candidate"].sum() == 0
+    assert out["compound_name"].isna().all()
 
 
 def test_references_in_the_database(tmp_path):

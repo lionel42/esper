@@ -46,7 +46,7 @@ PARTS = (DETECTION, IDENTIFICATION, RETENTION_INDEX, FIT)
 # Increase when the code of a part changes its results
 DETECTION_VERSION = 1
 IDENTIFICATION_VERSION = 2  # 2: the co-elution step
-RETENTION_INDEX_VERSION = 1
+RETENTION_INDEX_VERSION = 2  # 2: a compound not validated has no name
 
 # The target tables and their columns that the identification depends on (not their RIs:
 # the retention_index part)

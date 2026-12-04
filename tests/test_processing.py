@@ -329,8 +329,13 @@ def test_suspect_screening():
     compounds, candidates = screen_suspects(
         peaks, compounds, _Libraries(), SuspectScreeningConfig(min_score=0.8)
     )
-    assert compounds["compound_name"].tolist() == ["CF4", "N2O"]
-    assert compounds["valid_candidate"].tolist() == [1, 0]  # 0.5 < min_score
+    # N2O: 0.5 < min_score, not identified, so not named (but still its best candidate)
+    assert compounds["compound_name"].tolist() == ["CF4", None]
+    assert compounds["valid_candidate"].tolist() == [1, 0]
+    assert candidates.loc[
+        (candidates["compound_idx"] == 1) & (candidates["is_best"] == 1),
+        "candidate_name",
+    ].tolist() == ["N2O"]
     first = candidates[candidates["compound_idx"] == 0]
     assert first["rank"].tolist() == [1, 2]
     assert first["spectrum_ref"].tolist() == ["nist_CF4", "mygu_C2F6"]

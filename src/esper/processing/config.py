@@ -121,7 +121,7 @@ class SuspectScreeningConfig:
     # Library candidates kept for each compound
     n_candidates: int = 3
     # Spectral score of the best candidate from which the compound is identified
-    # (valid_candidate); below it, it keeps the name, as not valid (legacy 0.9)
+    # (valid_candidate, named by it); below it, it has no name (legacy 0.9)
     min_score: float = 0.9
     # With retention indices: the best candidate is the one of the best combined score
     # (esper.libraries.combined_score), and the compound is identified only if its RI

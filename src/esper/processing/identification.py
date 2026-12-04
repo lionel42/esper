@@ -14,8 +14,10 @@ become a compound of their own.
 
 Suspect screening (``suspect``): the spectrum of each compound (the heights of its peaks)
 is matched against the spectral libraries; the best candidates are kept
-(``compound_candidate``) and the best one names the compound, valid from
-``SuspectScreeningConfig.min_score`` on (as alpinac).
+(``compound_candidate``) and the best one names the compound only if it is validated
+(``valid_candidate``: from ``SuspectScreeningConfig.min_score`` on, with retention indices
+also its RI); a compound not validated has no name, its best candidate stays
+``is_best`` among its candidates.
 """
 
 from __future__ import annotations
@@ -232,8 +234,9 @@ def screen_suspects(
     libraries,
     config: SuspectScreeningConfig | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """The compounds named by their best library candidate, and the candidates (see the
-    module docstring); ``libraries``: an ``esper.libraries.LibraryCollection``."""
+    """The compounds named by their best library candidate if it is valid, and the
+    candidates (see the module docstring); ``libraries``: an
+    ``esper.libraries.LibraryCollection``."""
     from esper.libraries import Spectrum, combined_score
 
     config = config or SuspectScreeningConfig()
@@ -268,11 +271,9 @@ def screen_suspects(
                     "is_best": int(rank == 1),
                 }
             )
-        if found:
-            compounds.loc[compound_idx, "compound_name"] = found[0].name
-            compounds.loc[compound_idx, "valid_candidate"] = int(
-                found[0].score >= config.min_score
-            )
+        valid = bool(found) and found[0].score >= config.min_score
+        compounds.loc[compound_idx, "compound_name"] = found[0].name if valid else None
+        compounds.loc[compound_idx, "valid_candidate"] = int(valid)
     return compounds, pd.DataFrame(rows, columns=CANDIDATE_COLUMNS)
 
 
@@ -297,10 +298,10 @@ def retention_indices(
     (e.g. Xe-A), identified, ``is_ref_ri``. The RI of a candidate is the one of its
     target (aliases resolved; NaN if none or without rt); the best candidate is then the
     one of the best combined score (``esper.libraries.combined_score``, ties: the
-    spectral order), the compound is identified if its spectral score is at least
-    ``suspect.min_score`` and its RI within ``suspect.max_ri_diff``. Without two
-    references the compounds have no RI, and no compound is identified by suspect
-    screening.
+    spectral order), the compound is identified (named by it, ``valid_candidate``) if its
+    spectral score is at least ``suspect.min_score`` and its RI within
+    ``suspect.max_ri_diff``, else it has no name. Without two references the compounds
+    have no RI, and no compound is identified by suspect screening.
 
     :return: the compounds, the candidates and the references found
         (``esper.retention_index.FOUND_COLUMNS``).
@@ -357,11 +358,14 @@ def retention_indices(
         best_rows = order.drop_duplicates("compound_idx")
         candidates["is_best"] = candidates.index.isin(best_rows.index).astype(int)
         chosen = best_rows.set_index("compound_idx")
-        compounds.loc[chosen.index, "compound_name"] = chosen["candidate_name"]
-        compounds.loc[chosen.index, "valid_candidate"] = (
-            (chosen["score"] >= suspect.min_score)
-            & (chosen["ri_diff"].abs() < suspect.max_ri_diff)
-        ).astype(int)
+        valid = (chosen["score"] >= suspect.min_score) & (
+            chosen["ri_diff"].abs() < suspect.max_ri_diff
+        )
+        # not validated: no name (the best candidate stays is_best)
+        compounds.loc[chosen.index, "compound_name"] = chosen["candidate_name"].where(
+            valid, None
+        )
+        compounds.loc[chosen.index, "valid_candidate"] = valid.astype(int)
     for ref in found.itertuples():
         compounds.loc[
             ref.compound_idx, ["compound_name", "valid_candidate", "is_ref_ri"]
