@@ -18,10 +18,14 @@ from esper.chromatograms import (
 )
 from esper.cli.main import main
 
+MASSES = [68, 69, 70, 100]
 
-@pytest.fixture
-def result(h5_file):
-    return unit_mass_chromatograms(h5_file, masses=[68, 69, 70, 100], block=37)
+
+@pytest.fixture(scope="module")
+def result(synthetic_run):
+    """Chromatograms of the synthetic run, once for the module: read only (not written next to
+    the shared run, see ``test_write_and_read``)."""
+    return unit_mass_chromatograms(synthetic_run, masses=MASSES, block=37)
 
 
 def test_chromatograms(result):
@@ -59,7 +63,8 @@ def test_same_as_peaxart_in_memory(result, h5_file):
     )
 
 
-def test_write_and_read(result, h5_file):
+def test_write_and_read(h5_file):
+    result = unit_mass_chromatograms(h5_file, masses=MASSES, block=37)
     path = result.write()
     name = "241007.0423.air.1.unit_mass_chromatos.parquet"
     assert path == h5_file.parent / "241007.0423.air.1.alpinac" / name

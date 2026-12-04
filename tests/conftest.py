@@ -2,10 +2,15 @@
 
 - :func:`write_h5`: one compound with two mass peaks; with ``steps``, the TPS2 channels of
   the acquisition steps (filament emission, resonant ejection of m/z 100);
-- :func:`write_mc`: a calibration file of the legacy alpinac.
+- :func:`write_mc`: a calibration file of the legacy alpinac;
+- ``synthetic_run``: the run of :func:`write_h5` with its calibration, made once per session
+  (read only); ``h5_file``: a copy of it in the ``tmp_path`` of the test.
 """
 
 from __future__ import annotations
+
+import shutil
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -134,9 +139,24 @@ def write_mc(path, rts=(0.0, 400.0)):
     return path
 
 
-@pytest.fixture
-def h5_file(tmp_path):
-    path = write_h5(tmp_path / "241007.0423.air.1.h5")
-    (tmp_path / "241007.0423.air.1.alpinac").mkdir()
-    write_mc(tmp_path / "241007.0423.air.1.alpinac" / "241007.0423.air.1.EI_mc.txt")
+RUN_NAME = "241007.0423.air.1"
+
+
+@pytest.fixture(scope="session")
+def synthetic_run(tmp_path_factory):
+    """The synthetic run and its ``.alpinac`` folder (calibration), written once: read only (tests
+    that write next to the run take ``h5_file``)."""
+    folder = tmp_path_factory.mktemp("synthetic_run")
+    path = write_h5(folder / f"{RUN_NAME}.h5")
+    (folder / f"{RUN_NAME}.alpinac").mkdir()
+    write_mc(folder / f"{RUN_NAME}.alpinac" / f"{RUN_NAME}.EI_mc.txt")
     return path
+
+
+@pytest.fixture
+def h5_file(synthetic_run, tmp_path):
+    """A copy of the synthetic run (and its ``.alpinac`` folder) in ``tmp_path``: copied, much
+    faster than written again."""
+    alpinac = synthetic_run.with_suffix(".alpinac")
+    shutil.copytree(alpinac, tmp_path / alpinac.name)
+    return Path(shutil.copy(synthetic_run, tmp_path))
