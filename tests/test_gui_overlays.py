@@ -197,3 +197,36 @@ def test_rt_range():
     assert rt_range(
         _peaks(compound_idx=[3], prominence=[1.0], rt_s=[50.0]), RtWindow.D1, 50.0
     ) == (20.0, 80.0)
+    # A time typed (or the rt of a link) outside the range of the compound: shown, in a
+    # range as wide
+    assert rt_range(extraction, RtWindow.D1, 500.0) == (495.5, 504.5)
+    assert rt_range(extraction, RtWindow.S30, 500.0) == (470.0, 530.0)
+    assert rt_range(extraction, RtWindow.S30, 120.0) == (70.0, 130.0)  # inside: kept
+
+
+def test_hidden_panel_shows_the_new_selection(app, tmp_path, monkeypatch):
+    """An option changed while the panel is hidden (the chromatogram of another view)
+    keeps the view only until the selection changes: when shown, the panel shows the
+    compound selected since."""
+    from test_gui_unit_masses import RT, scan_data
+
+    from esper.gui import settings as settings_module
+    from esper.gui.panels.chromatogram import ChromatogramPanel
+    from esper.gui.selection import Selection
+    from esper.gui.settings import SettingsManager
+
+    monkeypatch.setattr(
+        settings_module, "_manager", SettingsManager(tmp_path / "settings.json")
+    )
+    data = scan_data(tmp_path)
+    selection = Selection(data)
+    panel = ChromatogramPanel(data, selection)
+    panel._redraw_keeping_view()  # e.g. Integration changed in another panel
+    selection.select_compound(1, 0)
+    panel.resize(600, 400)
+    panel.show()
+    app.processEvents()
+    lo, hi = panel.plot.viewRange()[0]
+    assert lo < RT < hi and hi - lo < 100
+    panel.close()
+    data.close()

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit
 
@@ -20,6 +18,7 @@ from esper.gui.panels.target_table import TargetTablePanel
 from esper.gui.selection import Selection
 from esper.gui.views.base import BaseView
 from esper.gui.widgets import StepCombo
+from esper.target_index import unit_mass
 
 
 class ChromatogramToolbar(BasePanel):
@@ -100,7 +99,7 @@ class ChromatogramToolbar(BasePanel):
         if text == "tic":
             self.selection.select_mass(TIC)
         elif (mass := column_mass(text)) is not None and mass > 0:
-            self.selection.select_mass(math.floor(mass + 0.5))
+            self.selection.select_mass(unit_mass(mass))
 
     def _on_time(self) -> None:
         text = self.time_edit.text().strip()

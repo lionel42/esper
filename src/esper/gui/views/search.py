@@ -25,6 +25,7 @@ from esper.gui.panels.search_plot import (
 from esper.gui.selection import Selection
 from esper.gui.views.base import BaseView
 from esper.gui.widgets import RuntypeBox
+from esper.target_index import unit_mass
 
 # Half width of the window filled from the selection
 SELECTION_HALF_WINDOW = {"rt": 5.0, "ri": 5.0}
@@ -33,16 +34,17 @@ SELECTION_N_MASSES = 3
 
 
 def parse_masses(text: str) -> list[int]:
-    """'85, 87 101-103' -> [85, 87, 101, 102, 103]"""
+    """'85, 87 101-103' -> [85, 87, 101, 102, 103]; a mass as measured, its unit mass
+    (``unit_mass``: '69.4' -> 69)."""
     masses = set()
     for token in re.split(r"[,;\s]+", text.strip()):
         if not token:
             continue
         if "-" in token:
             lo, hi = token.split("-", 1)
-            masses.update(range(int(lo), int(hi) + 1))
+            masses.update(range(unit_mass(float(lo)), unit_mass(float(hi)) + 1))
         else:
-            masses.add(int(token))
+            masses.add(unit_mass(float(token)))
     return sorted(masses)
 
 
@@ -191,7 +193,9 @@ class SearchView(BaseView):
         self.lo_edit.setText(f"{centre - half:.1f}")
         self.hi_edit.setText(f"{centre + half:.1f}")
 
-        masses = self.data.compound_masses(sel.measurement_id, sel.compound_idx)
+        # as unit masses (GCwerks scans: 69.4 -> 69), the searched ones
+        measured = self.data.compound_masses(sel.measurement_id, sel.compound_idx)
+        masses = list(dict.fromkeys(unit_mass(m) for m in measured))
         self.masses_edit.setText(", ".join(str(m) for m in masses[:SELECTION_N_MASSES]))
         self.search()
 

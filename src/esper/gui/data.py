@@ -458,20 +458,23 @@ class EsperData:
         peaks = self.compound_peaks(measurement_id, compound_idx)
         if intensity == Intensity.FIT_AREA:
             fitted = peaks[peaks["fit_area"].notna()]
-            return Spectrum.from_pairs(fitted["mass"], fitted["fit_area"])
+            return Spectrum.from_pairs(
+                fitted["mass"].map(unit_mass), fitted["fit_area"]
+            )
         if intensity != Intensity.AREA:
-            return Spectrum.from_pairs(peaks["mass"], peaks[intensity])
+            return Spectrum.from_pairs(peaks["mass"].map(unit_mass), peaks[intensity])
         peaks = peaks[has_ips(peaks)]
         masses, areas = [], []
         for mass, group in peaks.groupby("mass"):
-            series = self.chromatogram(measurement_id, int(mass))
+            # the chromatogram of the mass as measured (GCwerks scans: 69.4 ...)
+            series = self.chromatogram(measurement_id, mass)
             if series is None:
                 continue
             t = series.index.to_numpy(dtype=float)
             y = series.to_numpy(dtype=float)
             start, stop = integration_bounds(group)
             for a, b in zip(start, stop):
-                masses.append(mass)
+                masses.append(unit_mass(mass))
                 areas.append(max(peak_area(t, y, a, b), 0.0))
         return Spectrum.from_pairs(masses, np.nan_to_num(areas))
 
@@ -502,7 +505,7 @@ class EsperData:
         peaks = self.compound_peaks(measurement_id, compound_idx)
         if peaks.empty:
             return None
-        return int(peaks.loc[peaks["prominence"].idxmax(), "mass"])
+        return unit_mass(peaks.loc[peaks["prominence"].idxmax(), "mass"])
 
     def main_ions(self, measurement_id: int) -> pd.Series:
         """``main_ion`` of all the compounds of a measurement, as a unit mass (Int64, NA
@@ -879,13 +882,16 @@ class EsperData:
     def search(
         self, masses: list[int], window: str, lo: float, hi: float
     ) -> pd.DataFrame:
-        """Peaks of the given masses within an rt [s] or retention index window.
+        """Peaks of the given unit masses within an rt [s] or retention index window;
+        ``mass``: their unit mass (``unit_mass``: the masses measured of
+        ``[M - 0.25, M + 0.75)``, e.g. the GCwerks scans 69.2 ... 69.6 for 69).
 
         The retention index of a peak is the one of its compound (``compound_idx`` NA:
         a peak of the fit without compound, found by rt only).
         """
         column = {"rt": "p.rt_s", "ri": "c.retention_index"}[window]
-        placeholders = ", ".join("?" * len(masses))
+        on_masses = " OR ".join(["(p.mass >= ? AND p.mass < ?)"] * len(masses))
+        bounds = [b for m in masses for b in (int(m) - 0.25, int(m) + 0.75)]
         df = self._query(
             f"""
             SELECT
@@ -895,11 +901,12 @@ class EsperData:
             FROM peak p
             LEFT JOIN compound c
                 ON c.measurement_id = p.measurement_id AND c.compound_idx = p.compound_idx
-            WHERE p.mass IN ({placeholders}) AND {column} BETWEEN ? AND ?
+            WHERE ({on_masses or "0"}) AND {column} BETWEEN ? AND ?
             """,
-            (*[int(m) for m in masses], float(lo), float(hi)),
+            (*bounds, float(lo), float(hi)),
         )
         df["compound_idx"] = df["compound_idx"].astype("Int64")
+        df["mass"] = df["mass"].map(unit_mass).astype(int)
         # Not joined with COMPOUND_VIEW, which SQLite would read whole: the names given by hand afterwards
         if self._has_table("compound_identification") and len(df):
             edited = self._query(
@@ -933,8 +940,9 @@ class EsperData:
         return unit_masses(self.chromatogram_masses(measurement_id))
 
     def measured_masses(self, measurement_id: int, mass: int | float | None) -> list:
-        """The chromatograms a mass stands for: a unit mass, the masses measured within
-        +- 0.5 (``masses_of_unit``); a mass as measured, itself; the TIC, itself."""
+        """The chromatograms a mass stands for: a unit mass M, the masses measured of
+        ``[M - 0.25, M + 0.75)`` (``masses_of_unit``); a mass as measured, itself; the
+        TIC, itself."""
         if mass is TIC:
             return [TIC]
         masses = self.chromatogram_masses(measurement_id)

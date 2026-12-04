@@ -256,15 +256,17 @@ def test_measurements_of_another_instrument_are_refused(tmp_path, monkeypatch):
 
 
 def test_masses_of_a_unit_mass():
-    """A unit mass stands for the masses measured within +- 0.5 (69.5: 69 and 70)."""
+    """A unit mass M stands for the masses measured of [M - 0.25, M + 0.75), as in the
+    processing (``unit_mass``): the scans 69.2 ... 69.6 and the SIM mass 69.5 of
+    2007-12 to 2009-07 are 69, 68.5 is 68."""
     from esper.gui.chromatogram_store import masses_of_unit, unit_masses
 
     measured = [68.4, 68.5, 69.2, 69.5, 69.6, 85]
-    assert masses_of_unit(measured, 69) == [68.5, 69.2, 69.5]
-    assert masses_of_unit(measured, 70) == [69.5, 69.6]
+    assert masses_of_unit(measured, 69) == [69.2, 69.5, 69.6]
+    assert masses_of_unit(measured, 68) == [68.4, 68.5]
+    assert masses_of_unit(measured, 70) == []
     assert masses_of_unit(measured, 85) == [85]
-    assert masses_of_unit(measured, 84) == []
-    assert unit_masses(measured) == [68, 69, 70, 85]
+    assert unit_masses(measured) == [68, 69, 85]
 
 
 def test_scan_runs_are_drawn_continuous(tmp_path, monkeypatch):

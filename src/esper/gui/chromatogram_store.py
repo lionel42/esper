@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from collections import OrderedDict
 from collections.abc import Callable
 from functools import lru_cache
@@ -13,6 +12,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from esper.sources import CONTINUOUS
+from esper.target_index import unit_mass
 
 
 def mass_column(mass: float) -> str:
@@ -48,26 +48,18 @@ def column_mass(column: str) -> int | float | None:
     return int(mass) if mass.is_integer() else mass
 
 
-# A unit mass M stands for the masses measured in [M - 0.5, M + 0.5] (69.5: 69 and 70)
-UNIT_HALF_WIDTH = 0.5
-_TOLERANCE = 1e-6
-
-
 def unit_masses(masses) -> list[int]:
-    """The unit masses of masses as measured (``masses_of_unit``), by increasing mass."""
-    units = set()
-    for m in masses:
-        low = math.ceil(m - UNIT_HALF_WIDTH - _TOLERANCE)
-        high = math.floor(m + UNIT_HALF_WIDTH + _TOLERANCE)
-        units.update(range(low, high + 1))
-    return sorted(units)
+    """The unit masses of masses as measured (``esper.target_index.unit_mass``, as the
+    processing), by increasing mass."""
+    return sorted({unit_mass(m) for m in masses})
 
 
 def masses_of_unit(masses, unit: float) -> list[int | float]:
-    """The masses as measured that a unit mass stands for: those of
-    ``[unit - 0.5, unit + 0.5]``, by increasing mass (GCwerks: 69 -> 68.5 ... 69.5; a
+    """The masses as measured that a unit mass stands for, by increasing mass: those of
+    ``[unit - 0.25, unit + 0.75)`` (``esper.target_index.unit_mass``, as the processing;
+    GCwerks: 69 -> the scans 69.2 ... 69.6, the SIM mass 69.5 of 2007-12 to 2009-07; a
     TOF file has the unit masses: 69 -> 69)."""
-    return sorted(m for m in masses if abs(m - unit) <= UNIT_HALF_WIDTH + _TOLERANCE)
+    return sorted(m for m in masses if unit_mass(m) == unit)
 
 
 class ChromatogramStore:

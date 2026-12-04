@@ -152,7 +152,9 @@ def rt_range(
 
     From the start of the most prominent peak of each selected compound to the end of
     the last, widened on each side by that many peak durations (of the longest), or by
-    the half width; the half width around ``rt`` when no duration is known.
+    the apexes widened by the half width; the half width around ``rt`` when no duration
+    is known. An ``rt`` outside that range (a time typed, the rt of a link) is shown
+    instead, in a range as wide.
     """
     if rt_window.half_width is None and rt_window.durations is None:
         return None
@@ -160,17 +162,26 @@ def rt_range(
     if peaks is not None and not peaks.empty:
         main = peaks.sort_values("prominence", ascending=False, kind="stable")
         main = main.groupby("compound_idx", sort=False).head(1)
-    if rt_window.half_width is not None:
-        apexes = [rt] if main is None else [rt, *peak_apexes(main)]
-        return min(apexes) - rt_window.half_width, max(apexes) + rt_window.half_width
-    if main is not None:
+    half_width = rt_window.half_width or FALLBACK_HALF_WINDOW
+    shown = None
+    if main is not None and rt_window.half_width is not None:
+        apexes = peak_apexes(main)
+        apexes = apexes[np.isfinite(apexes)]
+        if len(apexes):
+            shown = float(apexes.min()) - half_width, float(apexes.max()) + half_width
+    elif main is not None:
         start, stop = peak_bounds(main)
         ok = np.isfinite(start) & np.isfinite(stop) & (stop > start)
         if ok.any():
             start, stop = start[ok], stop[ok]
             margin = rt_window.durations * float(np.max(stop - start))
-            return float(start.min()) - margin, float(stop.max()) + margin
-    return rt - FALLBACK_HALF_WINDOW, rt + FALLBACK_HALF_WINDOW
+            shown = float(start.min()) - margin, float(stop.max()) + margin
+    if shown is None:
+        return rt - half_width, rt + half_width
+    lo, hi = shown
+    if not lo <= rt <= hi:
+        return rt - (hi - lo) / 2, rt + (hi - lo) / 2
+    return lo, hi
 
 
 def masses_instead_of_main(peaks: pd.DataFrame, compound_idxs, main_masses) -> list:
@@ -392,6 +403,13 @@ class ChromatogramPanel(BasePanel):
         self._keep_range = True
         self.invalidate()
 
+    def on_selection_changed(self, fields: set) -> None:
+        # the range of the new selection: not the view kept for an option changed before
+        # (while hidden, e.g. the chromatogram of the Results view, it is only redrawn
+        # when shown, after any number of selections)
+        self._keep_range = False
+        super().on_selection_changed(fields)
+
     def _overlay_masses(self) -> list[int | None]:
         """Masses to overlay on the main one (None: TIC), in display order."""
         sel = self.selection
@@ -490,7 +508,7 @@ class ChromatogramPanel(BasePanel):
         if not self.show_info:
             name = self.data.measurements.loc[sel.measurement_id, "name"]
             title = f"{name}   {html.escape(sel.label or '')}   {title}"
-        # the masses measured for the selected one (GCwerks: 68.5 ... 69.5)
+        # the masses measured for the selected one (GCwerks: 69.2 ... 69.6, 69.5)
         measured = self.data.measured_masses(sel.measurement_id, sel.mass)
         selected = [c for m in measured if (c := self._curve(m)) is not None]
         if len(selected) == 1 and selected[0].mass != sel.mass:
@@ -802,13 +820,15 @@ class ChromatogramPanel(BasePanel):
             if near.any():
                 top = float(y[near].max())
 
-        # Zoom on the selected compounds' peaks on these curves, if any
+        # Zoom on the selected compounds' peaks on these curves, if any in the range
+        # (not when it is around another rt: a time typed)
         if peaks is not None and sel.mass is not TIC:
+            in_range = peaks[peaks["rt_s"].between(x0, x1)]
             apexes = [
                 float(np.interp(on["rt_s"], c.t, c.y).max())
                 for c in curves
                 if c.mass is not TIC
-                and not (on := peaks[peaks["mass"] == c.mass]).empty
+                and not (on := in_range[in_range["mass"] == c.mass]).empty
             ]
             if apexes:
                 top = bottom + Y_ZOOM * (max(apexes) - bottom)
