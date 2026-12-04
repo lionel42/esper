@@ -352,10 +352,10 @@ def test_cleaned_spectrum(app, data, manager):
     panel.redraw()
     assert sorted(panel._masses) == [35.0, 85.0, 87.0]
     # x range: the sticks and the expected ions (85, 87, 101) with a margin
-    assert panel.plot.getViewBox().viewRange()[0] == pytest.approx([30, 106])
+    assert panel.plot.getViewBox().viewRange()[0] == pytest.approx([32, 104])
     panel._set_cleaned(True)
     assert manager.settings.spectrum_cleaned
     panel.redraw()
     assert list(panel._masses) == [85.0]
-    assert panel.plot.getViewBox().viewRange()[0] == pytest.approx([80, 106])
+    assert panel.plot.getViewBox().viewRange()[0] == pytest.approx([82, 104])
     assert "(cleaned)" in panel.title_label.text
