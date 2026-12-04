@@ -32,6 +32,8 @@ class Identified(NamedTuple):
     merged: int
     #: unfitted one-peak compounds deleted
     dropped: int
+    #: compounds split in two (co-elution)
+    split: int = 0
 
 
 def to_process(
@@ -70,10 +72,13 @@ def _store(
     compounds: pd.DataFrame,
     candidates: pd.DataFrame | None,
     references: pd.DataFrame | None = None,
+    coelutions=(),
 ) -> None:
-    """Replace the peaks, compounds, candidates and retention index references found
-    (``references``, None: none) of a measurement (single transaction); the fit and the
-    identifications edited by hand are dropped."""
+    """Replace the peaks, compounds, candidates, retention index references found
+    (``references``, None: none) and co-elutions (``esper.processing.coelution``) of a
+    measurement (single transaction); the fit and the identifications edited by hand are
+    dropped."""
+    from esper.fitting import store_coelutions
     from esper.provenance import forget
     from esper.retention_index import FOUND_COLUMNS, store_run_references
 
@@ -86,6 +91,7 @@ def _store(
             "extraction_compound",
             "compound_candidate",
             "compound_identification",
+            "coelution",
             "compound",
         ):
             con.execute(f"DELETE FROM {table} WHERE measurement_id = ?", (mid,))
@@ -93,6 +99,7 @@ def _store(
         db.insert(con, "peak", peaks.reset_index().assign(measurement_id=mid))
         if candidates is not None:
             db.insert(con, "compound_candidate", candidates.assign(measurement_id=mid))
+        store_coelutions(con, mid, coelutions)
         store_run_references(
             con,
             mid,
@@ -199,6 +206,7 @@ class Processor:
         self._targets: TargetIndex | None = None
         self._target_search = None
         self._libraries = None
+        self._spectra = None
         self._references: pd.DataFrame | None = None
         self._inputs: dict | None = None
 
@@ -302,10 +310,13 @@ class Processor:
         return self._references
 
     def identify(
-        self, peaks: pd.DataFrame, compounds: pd.DataFrame, time=None
+        self, peaks: pd.DataFrame, compounds: pd.DataFrame, time=None, coelutions=()
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None]:
         """The peaks, compounds and candidates (None: none) identified by the method, and
-        the retention index references found (None: retention indices not used)."""
+        the retention index references found (None: retention indices not used); the
+        compounds of ``coelutions`` are matched with the ions they share
+        (``coelution.with_shared``)."""
+        from esper.processing.coelution import with_shared
         from esper.processing.identification import (
             retention_indices,
             screen_suspects,
@@ -319,7 +330,10 @@ class Processor:
             )
         else:
             compounds, candidates = screen_suspects(
-                peaks, compounds, self.libraries, self.config.suspect
+                with_shared(peaks, list(coelutions)),
+                compounds,
+                self.libraries,
+                self.config.suspect,
             )
         if not self.config.uses_retention_index:
             return peaks, compounds, candidates, None
@@ -350,14 +364,21 @@ class Processor:
         fit; the compounds made by the fit get none), then their retention indices (if
         used, as ``retention_indices``, from the fitted rts), then the rules
         (``processing: rules:``): the noise merge (``esper.fitting.merge_compounds``, for
-        good: only the peaks step splits them again; then identified again) and, if
-        fitted, the unfitted one-peak compounds deleted. The peaks, the fit and the
+        good: only the peaks step splits them again; then identified again), the
+        co-elutions (``processing: coelution:``, ``esper.fitting.split_compound``: for good
+        as well; then identified again) and, if fitted, the unfitted one-peak compounds
+        deleted. The peaks, the fit and the
         identifications edited by hand are kept otherwise.
 
         Raises ProcessingConfigError with target search (its identification is part of
         the peaks: ``esper process -f``).
         """
-        from esper.fitting import extraction, merge_compounds
+        from esper.fitting import (
+            extraction,
+            merge_compounds,
+            read_coelutions,
+            split_compound,
+        )
         from esper.processing.rules import drop_unfitted_single_peaks
 
         if self.method == TARGET:
@@ -373,7 +394,8 @@ class Processor:
             compounds = self._stored_compounds(mid).assign(
                 compound_name=None, valid_candidate=0, is_ref_ri=0, retention_index=None
             )
-            return (peaks, *self._screen(peaks, compounds))
+            coelutions = read_coelutions(self.con, mid)
+            return (peaks, *self._screen(peaks, compounds, coelutions))
 
         peaks, compounds, candidates, found = identified()
         merges = self._noise_merges(peaks, compounds, candidates)
@@ -381,20 +403,30 @@ class Processor:
             merge_compounds(self.con, mid, [main, *others])
         if merges:
             peaks, compounds, candidates, found = identified()
+        split = 0
+        for coelution in self._coelutions(peaks, compounds, candidates):
+            split += split_compound(self.con, mid, coelution, self.data_dir) is not None
+        if split:
+            peaks, compounds, candidates, found = identified()
         self._update_identification(mid, compounds, candidates, found, replace=True)
         self.record(mid, IDENTIFICATION, RETENTION_INDEX)
         dropped = 0
         if self.config.rules.drop_unfitted_single_peaks:
             dropped = drop_unfitted_single_peaks(self.con, mid)
-        return Identified(found, sum(map(len, merges.values())), dropped)
+        return Identified(found, sum(map(len, merges.values())), dropped, split)
 
-    def _screen(self, peaks: pd.DataFrame, compounds: pd.DataFrame):
+    def _screen(self, peaks: pd.DataFrame, compounds: pd.DataFrame, coelutions=()):
         """(compounds, candidates, references found or None) of suspect screening and
-        the retention indices (if used)."""
+        the retention indices (if used); the compounds of ``coelutions`` are matched with
+        the ions they share (``coelution.with_shared``)."""
+        from esper.processing.coelution import with_shared
         from esper.processing.identification import retention_indices, screen_suspects
 
         compounds, candidates = screen_suspects(
-            peaks, compounds, self.libraries, self.config.suspect
+            with_shared(peaks, list(coelutions)),
+            compounds,
+            self.libraries,
+            self.config.suspect,
         )
         found = None
         if self.config.uses_retention_index:
@@ -431,6 +463,43 @@ class Processor:
             self.libraries,
             self.config.rules.saturation_pieces,
             self.config.suspect.min_score,
+        )
+
+    @property
+    def spectra(self):
+        """All the spectra of the libraries of suspect screening, for the co-elutions
+        (``coelution.SpectrumMatrix``)."""
+        if self._spectra is None:
+            from esper.processing.coelution import SpectrumMatrix
+
+            self._spectra = SpectrumMatrix(self.libraries, self.targets)
+        return self._spectra
+
+    def _coelutions(
+        self,
+        peaks: pd.DataFrame,
+        compounds: pd.DataFrame,
+        candidates: pd.DataFrame | None,
+    ) -> list:
+        """The co-elutions of a run (``esper.processing.coelution.find_coelutions``),
+        none without suspect screening, retention indices or if the step is off."""
+        from esper.processing.coelution import find_coelutions
+
+        config = self.config.coelution
+        if (
+            self.method == TARGET
+            or candidates is None
+            or not config.enabled
+            or not self.config.uses_retention_index
+        ):
+            return []
+        return find_coelutions(
+            peaks,
+            compounds,
+            candidates,
+            self.spectra,
+            config,
+            self.config.suspect.max_ri_diff,
         )
 
     def _update_identification(
@@ -574,7 +643,19 @@ class Processor:
             peaks, compounds = merge(peaks, compounds[as_found], merges)
             compounds = compounds.assign(compound_name=None, valid_candidate=0)
             peaks, compounds, candidates, found = self.identify(peaks, compounds, time)
-        _store(self.con, mid, self.method, peaks, compounds, candidates, found)
+        coelutions = self._coelutions(peaks, compounds, candidates)
+        if coelutions:
+            from esper.processing.coelution import split
+
+            peaks, compounds = split(peaks, compounds[as_found], coelutions)
+            coelutions = [c for c in coelutions if c.partner_idx is not None]
+            compounds = compounds.assign(compound_name=None, valid_candidate=0)
+            peaks, compounds, candidates, found = self.identify(
+                peaks, compounds, time, coelutions
+            )
+        _store(
+            self.con, mid, self.method, peaks, compounds, candidates, found, coelutions
+        )
         self.record(mid, DETECTION, IDENTIFICATION, RETENTION_INDEX)
         if not fit:
             return peaks

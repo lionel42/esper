@@ -29,6 +29,10 @@ The compounds that gain or lose peaks get their summary columns again. Every
 compound gets its largest peak again (``is_max_of_cmp``, and ``main_ion_mass``):
 the fit changes them, and alpinac's merged compounds can have several.
 
+The ions that two compounds split by a co-elution of suspect screening share
+(``esper.processing.coelution``) are split between them (``split_shared_ions``): fitted
+again with two peaks of the shapes of the compounds, or by the fraction of the spectra.
+
 The values of the extraction that the fit replaces are kept (``extraction_peak``,
 ``extraction_compound``), so that a measurement can be fitted again
 (``measurement.fit_version`` older than ``FIT_VERSION``, or forced).
@@ -798,6 +802,403 @@ def merge_compounds(
     return main
 
 
+# --- co-elutions (esper.processing.coelution) ------------------------------------------
+
+# The ions two compounds of a co-elution share are split by their shapes (fitted on their
+# own ions) when their apexes are at least this many widths (sigma) apart; closer, the
+# chromatogram cannot tell them apart and they are split by the fraction of the spectra
+SHARED_MIN_SEPARATION_SIGMA = 0.2
+# The chromatogram of a shared ion fitted from this many widths before the first apex to
+# this many after the last
+SHARED_WINDOW_SIGMA = 5.0
+
+
+class CompoundShape(NamedTuple):
+    """The peak of a compound, from the fitted peaks of its own ions (medians weighted by
+    their heights): its apex, the location, width and tail of the peak function."""
+
+    apex: float
+    location: float
+    sigma: float
+    tailing: float
+    shape: str
+
+
+def compound_shape(peaks: pd.DataFrame) -> CompoundShape | None:
+    """The shape of a compound from fitted peaks (``fit_*`` columns), None if none is."""
+    ok = peaks[
+        np.isfinite(peaks["fit_rt_s"].astype(float))
+        & (peaks["fit_height"].astype(float) > 0)
+        & (peaks["fit_sigma_s"].astype(float) > 0)
+    ]
+    if ok.empty:
+        return None
+    weights = ok["fit_height"].to_numpy(dtype=float)
+    location = (
+        ok["fit_shape_rt_s"]
+        .astype(float)
+        .where(ok["fit_shape_rt_s"].notna(), ok["fit_rt_s"].astype(float))
+    )
+    tailing = ok["fit_tailing"].astype(float)
+    shapes = ok["fit_shape"].dropna()
+    return CompoundShape(
+        apex=_weighted_median(ok["fit_rt_s"].to_numpy(dtype=float), weights),
+        location=_weighted_median(location.to_numpy(dtype=float), weights),
+        sigma=_weighted_median(ok["fit_sigma_s"].to_numpy(dtype=float), weights),
+        tailing=_weighted_median(tailing.fillna(0.0).to_numpy(dtype=float), weights),
+        shape=shapes.mode().iloc[0] if len(shapes) else LEGACY_SHAPE,
+    )
+
+
+def _shared_piece(row: pd.Series, compound_idx: int, values: dict) -> pd.Series:
+    """A peak of a shared ion: ``row`` with the fit ``values`` of one compound."""
+    piece = row.copy()
+    for column, value in values.items():
+        piece[column] = value
+    piece["compound_idx"] = compound_idx
+    piece["source"] = SOURCE_FIT
+    piece["rt_s"] = piece["fit_rt_s"]
+    piece["height"] = piece["fit_height"]
+    piece["prominence"] = piece["fit_height"]
+    piece["is_max_of_cmp"] = 0
+    for column in EXTRACTION_ONLY_COLUMNS:
+        if column in piece.index:
+            piece[column] = np.nan
+    return piece
+
+
+def _split_by_shapes(
+    row: pd.Series, t: np.ndarray, y: np.ndarray, shapes: tuple[CompoundShape, ...]
+) -> list[dict] | None:
+    """The fit values of the two peaks of a shared ion, of fixed ``shapes`` (only their
+    heights and a linear background fitted: ``peaxart.FixedShapes``), None if the
+    chromatogram cannot be fitted."""
+    a, b = shapes
+    sigma = max(a.sigma, b.sigma)
+    inside = (
+        (t >= min(a.apex, b.apex) - SHARED_WINDOW_SIGMA * sigma)
+        & (t <= max(a.apex, b.apex) + SHARED_WINDOW_SIGMA * sigma)
+        & np.isfinite(y)
+    )
+    method = px.FixedShapes(
+        [a.location, b.location],
+        [a.sigma, b.sigma],
+        [a.tailing, b.tailing],
+        baseline="linear",
+        convention=CONVENTION,
+        shape=a.shape,
+    )
+    fitted = method.integrate(t[inside], y[inside])
+    if len(fitted) != 2:
+        return None
+    noise = row["fit_height"] / row["fit_sn"] if row.get("fit_sn", 0) else np.nan
+    out = []
+    for s in (a, b):
+        p = fitted.iloc[int(np.argmin(np.abs(fitted["shape_rt"] - s.location)))]
+        out.append(
+            {
+                "fit_rt_s": p["rt"],
+                "fit_rt_u_s": np.nan,  # fixed
+                "fit_height": p["height"],
+                "fit_height_u": p["height_u"],
+                "fit_sigma_s": s.sigma,
+                "fit_tailing": s.tailing,
+                "fit_baseline": p["baseline"],
+                "fit_baseline_slope": p["baseline_slope"],
+                "fit_area": p["area"],
+                "fit_area_u": p["area_u"],
+                "fit_sn": p["height"] / noise if np.isfinite(noise) else np.nan,
+                "fit_shape": s.shape,
+                "fit_shape_rt_s": s.location,
+                "fit_shape_height": p["shape_height"],
+            }
+        )
+    return out
+
+
+def _split_by_fraction(row: pd.Series, fraction: float) -> list[dict]:
+    """The fit values of the two peaks of a shared ion: its fitted peak, ``fraction`` of
+    it to the main compound, the rest to the partner."""
+    out = []
+    for f in (fraction, 1.0 - fraction):
+        values = {c: row[c] for c in FIT_COLUMNS if c in row.index}
+        for column in (
+            "fit_height",
+            "fit_height_u",
+            "fit_area",
+            "fit_area_u",
+            "fit_sn",
+            "fit_shape_height",
+        ):
+            values[column] = row[column] * f
+        out.append(values)
+    return out
+
+
+def split_shared_ions(
+    table: pd.DataFrame,
+    frame: pd.DataFrame,
+    coelutions,
+    next_peak_idx: int,
+) -> pd.DataFrame:
+    """The peak table of a measurement (with the fit, indexed by peak_idx) with the ions
+    that the compounds of each co-elution share (``esper.processing.coelution.Coelution``:
+    ``compound_idx``, ``partner_idx`` and ``shared``, unit mass -> fraction of the main)
+    split into a peak of each compound.
+
+    A shared ion that is one fitted peak of either compound (the fit did not resolve it)
+    is fitted again in its chromatogram (``frame``) with two peaks of the shapes of the
+    compounds (``compound_shape`` of the peaks of their other ions), when their apexes are
+    at least ``SHARED_MIN_SEPARATION_SIGMA`` widths apart; else (or if a compound has no
+    fitted peak of its own) its fitted peak is split by the fraction of the spectra. The
+    piece of the compound of the row keeps it, the other is a new peak (numbered from
+    ``next_peak_idx``); both are ``source`` 'fit' (the extraction kept). A piece of no
+    height is dropped: the other takes the row.
+    """
+    from esper.target_index import unit_mass
+
+    table = table.copy()
+    t = frame.index.to_numpy(dtype=float)
+    new_rows = []
+    touched = set()
+    units = table["mass"].map(unit_mass)
+    for c in coelutions:
+        if c.partner_idx is None or not c.shared:
+            continue
+        pair = (int(c.compound_idx), int(c.partner_idx))
+        of_pair = table["compound_idx"].isin(pair)
+        own = of_pair & ~units.isin(list(c.shared))
+        shapes = tuple(
+            compound_shape(table[own & (table["compound_idx"] == idx)]) for idx in pair
+        )
+        by_shapes = (
+            all(s is not None for s in shapes) and shapes[0].shape == shapes[1].shape
+        )
+        if by_shapes:
+            sigma = 0.5 * (shapes[0].sigma + shapes[1].sigma)
+            by_shapes = (
+                abs(shapes[0].apex - shapes[1].apex)
+                >= SHARED_MIN_SEPARATION_SIGMA * sigma
+            )
+        for mass, fraction in c.shared.items():
+            rows = table[of_pair & (units == mass)]
+            if len(rows) != 1 or not np.isfinite(float(rows["fit_rt_s"].iloc[0])):
+                continue  # resolved by the fit, or not fitted
+            peak_idx, row = rows.index[0], rows.iloc[0]
+            values = None
+            column = f"{row['mass']:g}"
+            if by_shapes and column in frame:
+                y = frame[column].to_numpy(dtype=float)
+                values = _split_by_shapes(row, t, y, shapes)
+            if values is None:
+                values = _split_by_fraction(row, fraction)
+            pieces = [
+                (idx, v)
+                for idx, v in zip(pair, values, strict=True)
+                if v["fit_height"] > 0
+            ]
+            if not pieces:
+                continue
+            # the compound of the row keeps it, if it has a piece
+            pieces.sort(key=lambda p: p[0] != row["compound_idx"])
+            first, *others = pieces
+            table.loc[peak_idx] = _shared_piece(row, *first)
+            for idx, v in others:
+                piece = _shared_piece(row, idx, v)
+                piece.name = next_peak_idx + len(new_rows)
+                new_rows.append(piece)
+            touched.update(pair)
+    if new_rows:
+        added = pd.DataFrame(new_rows)
+        added.index.name = table.index.name
+        table = pd.concat(
+            [table, added.astype(table.dtypes.to_dict(), errors="ignore")]
+        )
+    if touched:
+        _set_max_of_cmp(table, touched)
+    return table
+
+
+def read_coelutions(con: sqlite3.Connection, measurement_id: int) -> list:
+    """The co-elutions of a measurement (``esper.processing.coelution.Coelution``)."""
+    from esper.processing.coelution import from_rows
+
+    if not db.table_columns(con, "coelution"):
+        return []
+    rows = pd.read_sql(
+        "SELECT * FROM coelution WHERE measurement_id = ? AND partner_idx IS NOT NULL",
+        con,
+        params=(int(measurement_id),),
+    )
+    return from_rows(rows)
+
+
+def _shared_frame(data_dir: Path, chromatogram_file: str, coelutions) -> pd.DataFrame:
+    """The chromatograms of the shared ions of ``coelutions``."""
+    masses = sorted({m for c in coelutions for m in c.shared})
+    path = Path(data_dir) / chromatogram_file
+    available = set(pq_columns(path))
+    columns = [f"{m:g}" for m in masses if f"{m:g}" in available]
+    return pd.read_parquet(path, columns=columns)
+
+
+def pq_columns(path: Path) -> list[str]:
+    """The column names of a parquet file."""
+    import pyarrow.parquet as pq
+
+    return list(pq.read_schema(path).names)
+
+
+def split_compound(
+    con: sqlite3.Connection,
+    measurement_id: int,
+    coelution,
+    data_dir: Path,
+) -> int | None:
+    """Split a compound of a stored measurement for good, by a co-elution
+    (``esper.processing.coelution``; as ``merge_compounds`` merges): its peaks of the
+    partner's ions, and those kept of the extraction, go to a new compound (numbered
+    after the others: ``coelution.partner_idx`` is set). If the measurement is fitted,
+    the ions both share are split (``split_shared_ions``). Both compounds get their
+    summaries again (as extracted too, ``extraction_compound``), their identification is
+    left to the caller, the co-elution is stored. Single transaction.
+
+    Returns the new compound's index, None if no peak is the partner's.
+    """
+    from esper.target_index import unit_mass
+
+    mid = int(measurement_id)
+    main = int(coelution.compound_idx)
+    masses = set(coelution.partner_masses)
+
+    def of_partner(table: str) -> list[int]:
+        rows = con.execute(
+            f"SELECT peak_idx, mass FROM {table} WHERE measurement_id = ?"
+            " AND compound_idx = ?",
+            (mid, main),
+        ).fetchall()
+        return [int(i) for i, m in rows if unit_mass(m) in masses]
+
+    moving = {table: of_partner(table) for table in ("peak", "extraction_peak")}
+    if not any(moving.values()):
+        return None
+    (partner,) = con.execute(
+        "SELECT coalesce(max(compound_idx) + 1, 0) FROM compound WHERE measurement_id = ?",
+        (mid,),
+    ).fetchone()
+    coelution.partner_idx = int(partner)
+    copied = (
+        "rt_mean_s, rt_std_s, n_peaks, prominence_sum, start_mean_s, start_std_s,"
+        " stop_mean_s, stop_std_s, main_ion_mass, retention_index"
+    )
+    with con:
+        con.execute(
+            f"INSERT INTO compound (measurement_id, compound_idx, {copied}, is_ref_ri,"
+            f" valid_candidate) SELECT measurement_id, ?, {copied}, 0, 0 FROM compound"
+            " WHERE measurement_id = ? AND compound_idx = ?",
+            (partner, mid, main),
+        )
+        for table, idxs in moving.items():
+            con.executemany(
+                f"UPDATE {table} SET compound_idx = ? WHERE measurement_id = ?"
+                " AND peak_idx = ?",
+                [(partner, mid, i) for i in idxs],
+            )
+        pair = [main, partner]
+        version = fit_version(con, mid)
+        peaks = pd.read_sql(
+            "SELECT * FROM peak WHERE measurement_id = ? AND compound_idx IN (?, ?)",
+            con,
+            params=(mid, *pair),
+            index_col="peak_idx",
+        )
+        if version is not None and coelution.shared:
+            (chromatogram_file,) = con.execute(
+                "SELECT chromatogram_file FROM measurement WHERE measurement_id = ?",
+                (mid,),
+            ).fetchone()
+            frame = _shared_frame(data_dir, chromatogram_file, [coelution])
+            split = split_shared_ions(
+                peaks, frame, [coelution], db.next_peak_idx(con, mid)
+            )
+            kept = {
+                row[0]
+                for row in con.execute(
+                    "SELECT peak_idx FROM extraction_peak WHERE measurement_id = ?",
+                    (mid,),
+                )
+            }
+            # the peaks as extracted that became pieces of a shared ion
+            pieces = [
+                i
+                for i in peaks.index
+                if peaks.at[i, "source"] == SOURCE_EXTRACTION
+                and split.at[i, "source"] == SOURCE_FIT
+                and i not in kept
+            ]
+            extracted = peaks.loc[pieces, _extraction_columns(con)]
+            db.insert(
+                con,
+                "extraction_peak",
+                extracted.assign(measurement_id=mid).reset_index(),
+            )
+            con.execute(
+                "DELETE FROM peak WHERE measurement_id = ? AND compound_idx IN (?, ?)",
+                (mid, *pair),
+            )
+            db.insert(con, "peak", split.assign(measurement_id=mid).reset_index())
+            peaks = split
+        _set_max_of_cmp(peaks, pair)
+        con.executemany(
+            "UPDATE peak SET is_max_of_cmp = ? WHERE measurement_id = ? AND peak_idx = ?",
+            [(int(v), mid, int(i)) for i, v in peaks["is_max_of_cmp"].items()],
+        )
+        current = _read_compounds(con, mid, pair)
+        now = compound_summaries(peaks, current, pair)
+        con.execute(
+            "DELETE FROM extraction_compound WHERE measurement_id = ?"
+            " AND compound_idx IN (?, ?)",
+            (mid, *pair),
+        )
+        if version is not None:
+            extracted, _ = extraction(con, mid)
+            extracted = extracted[extracted["compound_idx"].isin(pair)].copy()
+            _set_max_of_cmp(extracted, pair)
+            was = compound_summaries(extracted, current, pair)
+            differ = [i for i in pair if not was.loc[[i]].equals(now.loc[[i]])]
+            if differ:
+                db.insert(
+                    con,
+                    "extraction_compound",
+                    was.loc[differ]
+                    .assign(measurement_id=mid)
+                    .rename_axis("compound_idx")
+                    .reset_index(),
+                )
+        assignments = ", ".join(f"{c} = ?" for c in COMPOUND_SUMMARY_COLUMNS)
+        values = now.astype(object).where(now.notna(), None)
+        con.executemany(
+            f"UPDATE compound SET {assignments} WHERE measurement_id = ?"
+            " AND compound_idx = ?",
+            [(*values.loc[i].tolist(), mid, i) for i in pair],
+        )
+        store_coelutions(con, mid, [coelution])
+        db.update_counts(con, mid)
+    return coelution.partner_idx
+
+
+def store_coelutions(con: sqlite3.Connection, measurement_id: int, coelutions) -> None:
+    """Add co-elutions of a measurement to the ``coelution`` table (in the caller's
+    transaction); those without a partner compound are not stored."""
+    rows = [c.row() for c in coelutions if c.partner_idx is not None]
+    if rows:
+        db.insert(
+            con,
+            "coelution",
+            pd.DataFrame(rows).assign(measurement_id=int(measurement_id)),
+        )
+
+
 def _read_compounds(
     con: sqlite3.Connection, mid: int, idxs: list[int] | None = None
 ) -> pd.DataFrame:
@@ -1030,7 +1431,9 @@ def fit_measurement(
     the compounds made by the fit; None: neither.
 
     The pieces matching no compound are compounds of their own (``new_compounds``,
-    ``compound.source`` 'fit': made again by each fit).
+    ``compound.source`` 'fit': made again by each fit). The ions shared by the compounds
+    split by a co-elution (``coelution`` table) are split between them
+    (``split_shared_ions``).
     """
     mid = int(measurement_id)
     inputs = _fit_inputs(con, mid)
@@ -1044,6 +1447,13 @@ def fit_measurement(
     table = _fitted_table(
         con, mid, data_dir, inputs, peaks, names, workers, pool, config, target_search
     )
+    # the ions of the compounds split by a co-elution that they share
+    coelutions = read_coelutions(con, mid)
+    if coelutions:
+        attrs = dict(table.attrs)
+        frame = _shared_frame(data_dir, inputs[0], coelutions)
+        table = split_shared_ions(table, frame, coelutions, int(table.index.max()) + 1)
+        table.attrs = attrs
 
     earlier = [
         row[0]

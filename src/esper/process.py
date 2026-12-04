@@ -244,7 +244,7 @@ class RunProcessing:
 
         label = self._label(name)
         try:
-            found, merged, dropped = self.processor.identify_stored(mid)
+            found, merged, dropped, split = self.processor.identify_stored(mid)
         except Exception as e:
             logger.exception(f"{label} identification failed")
             self.summary.identify_failed.append((name, repr(e)))
@@ -257,7 +257,8 @@ class RunProcessing:
         refs = "" if found is None else f"{len(found):2} retention index references, "
         self.report(
             f"{label} {refs}{n_valid:3} compounds identified; {merged:3} merged"
-            f" (noise merge), {dropped:3} unfitted one-peak compounds deleted"
+            f" (noise merge), {split:3} split (co-elution), {dropped:3} unfitted"
+            " one-peak compounds deleted"
         )
 
     def retention_indices(self, name: str, mid: int) -> None:

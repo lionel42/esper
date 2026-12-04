@@ -36,10 +36,10 @@ GITIGNORE = f"""\
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 # Versions that are upgraded by creating the missing tables and columns (3: the area
 # columns of an unreleased version, kept)
-COMPATIBLE_VERSIONS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+COMPATIBLE_VERSIONS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
 # Oldest SCHEMA_VERSION of esper that can still use a database of this version, stored in
 # the database so that older esper versions know whether they can use it. A schema change
 # that only adds tables or nullable columns keeps it, a breaking change sets it to SCHEMA_VERSION.
@@ -58,6 +58,8 @@ MIN_READER_VERSION = 12
 # (13 keeps it: the tables ri_reference and measurement_ri_reference)
 # (14 keeps it: the table measurement_provenance)
 # (15 keeps it: the table update_run)
+# (16 keeps it: the table coelution; an older esper fitting again does not split the
+# ions the compounds share)
 # MIN_READER_VERSION of the schema versions written before schema_info existed
 LEGACY_MIN_READER_VERSIONS = {3: 2}  # 3 only adds nullable columns
 
@@ -452,6 +454,29 @@ CREATE TABLE IF NOT EXISTS fit_override (
     params              TEXT NOT NULL,          -- JSON, esper.fit_overrides.FitOverrideParams
     created_at          TEXT NOT NULL,
     note                TEXT
+);
+
+-- Compounds split in two by the co-elution step of suspect screening
+-- (esper.processing.coelution): a compound not identified, explained as the mix of two
+-- library spectra at its RI; the peaks of the partner's ions became the compound
+-- partner_idx, the ions both explain are split by the fit (esper.fitting.split_shared_ions)
+CREATE TABLE IF NOT EXISTS coelution (
+    measurement_id      INTEGER,
+    compound_idx        INTEGER,                -- the compound, of the main spectrum
+    partner_idx         INTEGER,                -- the compound of the partner's ions
+    main_ref            TEXT,                   -- spectrum_ref, e.g. 'mygu_CH3Br'
+    partner_ref         TEXT,
+    score               REAL,                   -- cosine of the mix x RI factors
+    fit                 REAL,                   -- cosine of the mix
+    single_score        REAL,                   -- best combined score of one spectrum
+    share               REAL,                   -- share of the main in the signal
+    partner_match       REAL,                   -- cosine of the partner to the residual
+    shared_ions         TEXT,                   -- JSON {unit mass: fraction of the main}
+    PRIMARY KEY (measurement_id, compound_idx),
+    FOREIGN KEY (measurement_id, compound_idx)
+        REFERENCES compound (measurement_id, compound_idx) ON DELETE CASCADE,
+    FOREIGN KEY (measurement_id, partner_idx)
+        REFERENCES compound (measurement_id, compound_idx) ON DELETE CASCADE
 );
 
 -- Key/value information about the database, e.g. where the targets come from

@@ -8,7 +8,8 @@ versions and when it was done:
 - ``detection``: the baseline and detection config (``processing:``), ``DETECTION_VERSION``;
 - ``identification``: the method, its config (``target:`` or ``suspect:``), the rules, the
   targets (their tables, not their RIs) and, with suspect screening, the library spectra
-  matched (the content of their files); ``IDENTIFICATION_VERSION``;
+  matched (the content of their files) and the co-elution step (``coelution:``);
+  ``IDENTIFICATION_VERSION``;
 - ``retention_index`` (if used): the ``ri:`` config, the references and the target RIs;
 - ``fit``: the fit config and ``esper.fitting.FIT_VERSION``; and, of a run that fit overrides
   apply to (``esper.fit_overrides``), what they fit (``fit_override_inputs``): saving,
@@ -44,7 +45,7 @@ PARTS = (DETECTION, IDENTIFICATION, RETENTION_INDEX, FIT)
 
 # Increase when the code of a part changes its results
 DETECTION_VERSION = 1
-IDENTIFICATION_VERSION = 1
+IDENTIFICATION_VERSION = 2  # 2: the co-elution step
 RETENTION_INDEX_VERSION = 1
 
 # The target tables and their columns that the identification depends on (not their RIs:
@@ -170,6 +171,7 @@ def current_inputs(con: sqlite3.Connection, config) -> dict[str, dict]:
         from esper.target_index import TargetIndex
 
         identification["suspect"] = plain(config.suspect)
+        identification["coelution"] = plain(config.coelution)
         names = None
         if config.suspect.targets_only:
             names = TargetIndex.from_db(con).names_with_rt() or None

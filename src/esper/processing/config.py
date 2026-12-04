@@ -24,6 +24,9 @@
         noise_merge: true
         saturation_pieces: 10 # a compound with this many pieces in its range takes them
         drop_unfitted_single_peaks: true
+      coelution:              # suspect screening: an unidentified compound tried as two
+        enabled: true         # (CoelutionConfig, esper.processing.coelution)
+        ri_window: 10         # both spectra: of targets with an RI within this
 
 Every key is optional: what is not given has its default (peaxart's, and esper's
 ``FIT_CONFIG`` for the fit). The method is the data directory's, not the instrument's:
@@ -49,6 +52,7 @@ import peaxart as px
 from esper import db
 from esper.deconvolution import FIT_CONFIG
 from esper.processing import METHODS, TARGET
+from esper.processing.coelution import CoelutionConfig
 from esper.processing.rules import RulesConfig
 from esper.retention_index import RetentionIndexConfig
 
@@ -146,6 +150,7 @@ class ProcessingConfig:
     suspect: SuspectScreeningConfig = field(default_factory=SuspectScreeningConfig)
     ri: RetentionIndexConfig = field(default_factory=RetentionIndexConfig)
     rules: RulesConfig = field(default_factory=RulesConfig)
+    coelution: CoelutionConfig = field(default_factory=CoelutionConfig)
 
     @property
     def uses_library(self) -> bool:
@@ -164,7 +169,16 @@ class ProcessingConfig:
 
 # Sections of ``processing:`` and their defaults
 _DEFAULTS = ProcessingConfig()
-SECTIONS = ("baseline", "detection", "fit", "target", "suspect", "ri", "rules")
+SECTIONS = (
+    "baseline",
+    "detection",
+    "fit",
+    "target",
+    "suspect",
+    "ri",
+    "rules",
+    "coelution",
+)
 
 
 def _value(default, value, where: str):
