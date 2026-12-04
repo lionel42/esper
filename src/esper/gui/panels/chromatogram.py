@@ -33,11 +33,10 @@ from esper.gui.panels.chromatogram_items import (
 )
 from esper.gui.plotting import add_curve, centered_text, make_plot
 from esper.gui.selection import Selection
-from esper.gui.settings import CurveStyle, Integration, settings_manager
+from esper.gui.settings import CurveStyle, Integration, RtWindow, settings_manager
 from esper.gui.style import TARGET_COLOR, overlay_colors
+from esper.integration import N_HWHM, integration_bounds
 
-# Half width of the rt window shown around the selected compound [s]
-RT_HALF_WINDOW = 30.0
 # Headroom above the selected peak
 Y_ZOOM = 1.5
 # Overlays: key -> menu text. 'rankN' is the Nth most prominent mass of the selected compound
@@ -55,6 +54,11 @@ OVERLAYS = {
 DEFAULT_OVERLAYS = {"target"}
 # Half width of the window used for the y zoom around a target not found [s]
 TARGET_HALF_WINDOW = 10.0
+# Half width of the rt range shown when the peak duration is unknown (a target not found,
+# a peak without width) [s]
+FALLBACK_HALF_WINDOW = 30.0
+# FWHM of a gaussian, in sigmas
+FWHM_PER_SIGMA = 2.0 * np.sqrt(2.0 * np.log(2.0))
 # Above this number of overlaid curves, no legend
 MAX_LEGEND_ENTRIES = 12
 # Above this number of overlaid curves, the whole chromatogram file is read at once
@@ -66,6 +70,7 @@ PEAKING_DELAY_MS = 300
 CHOICE_MENUS = {
     "chromatogram_integration": ("Integration", Integration),
     "chromatogram_style": ("Draw as", CurveStyle),
+    "chromatogram_rt_window": ("rt range", RtWindow),
 }
 
 
@@ -115,6 +120,46 @@ def draw_curve(
         width=curve.width,
         style=style,
     )
+
+
+def peak_bounds(peaks: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Start and end of each peak [s]: its integration bounds (``integration_bounds``),
+    else (a peak split by the fit) ``N_HWHM`` half widths of its fitted shape on each side
+    of its apex; NaN when neither is known."""
+    start, stop = integration_bounds(peaks)
+    fit_rt = peaks["fit_rt_s"].to_numpy(dtype=float)
+    rt = np.where(np.isfinite(fit_rt), fit_rt, peaks["rt_s"].to_numpy(dtype=float))
+    width = peaks["width_s"].to_numpy(dtype=float)
+    sigma = peaks["fit_sigma_s"].to_numpy(dtype=float)
+    hwhm = 0.5 * np.where(np.isfinite(width), width, FWHM_PER_SIGMA * sigma)
+    missing = ~(np.isfinite(start) & np.isfinite(stop))
+    start = np.where(missing, rt - N_HWHM * hwhm, start)
+    stop = np.where(missing, rt + N_HWHM * hwhm, stop)
+    return start, stop
+
+
+def rt_range(
+    peaks: pd.DataFrame | None, rt_window: RtWindow, rt: float
+) -> tuple[float, float] | None:
+    """The rt range shown around the selected compound at ``rt``, with ``peaks`` its
+    peaks (None: no compound, e.g. a target not found); None: the whole chromatogram.
+
+    In peak durations: from the start of its most prominent peak to its end (of each
+    selected compound), widened by that many durations (of the longest) on each side.
+    """
+    if rt_window.half_width is not None:
+        return rt - rt_window.half_width, rt + rt_window.half_width
+    if rt_window.durations is None:
+        return None
+    if peaks is not None and not peaks.empty:
+        main = peaks.sort_values("prominence", ascending=False)
+        start, stop = peak_bounds(main.groupby("compound_idx").head(1))
+        ok = np.isfinite(start) & np.isfinite(stop) & (stop > start)
+        if ok.any():
+            start, stop = start[ok], stop[ok]
+            margin = rt_window.durations * float(np.max(stop - start))
+            return float(start.min()) - margin, float(stop.max()) + margin
+    return rt - FALLBACK_HALF_WINDOW, rt + FALLBACK_HALF_WINDOW
 
 
 def masses_instead_of_main(peaks: pd.DataFrame, compound_idxs, main_masses) -> list:
@@ -198,20 +243,23 @@ class DrawOptions(QObject):
     """
 
     changed = Signal()
+    # The rt range changed: the view is set again
+    rt_window_changed = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.settings = settings_manager()
-        self.integration, self.curve_style = self._current()
+        self.integration, self.curve_style, self.rt_window = self._current()
         self.settings.changed.connect(self._on_settings_changed)
 
-    def _current(self) -> tuple[Integration, CurveStyle]:
-        """The integration and curve style of the settings (as members, also when
-        set as plain strings)."""
+    def _current(self) -> tuple[Integration, CurveStyle, RtWindow]:
+        """The integration, curve style and rt range of the settings (as members, also
+        when set as plain strings)."""
         settings = self.settings.settings
         return (
             Integration(settings.chromatogram_integration),
             CurveStyle(settings.chromatogram_style),
+            RtWindow(settings.chromatogram_rt_window),
         )
 
     def shown_integration(self, fitted: bool) -> Integration:
@@ -221,12 +269,15 @@ class DrawOptions(QObject):
             return Integration.NONE
         return self.integration
 
-    def set(self, name: str, key: Integration | CurveStyle) -> None:
+    def set(self, name: str, key: StrEnum) -> None:
         """Set a setting of ``CHOICE_MENUS`` (``changed`` follows)."""
         self.settings.update(replace(self.settings.settings, **{name: key}))
 
     def _on_settings_changed(self) -> None:
-        integration, style = self._current()
+        integration, style, rt_window = self._current()
+        if rt_window != self.rt_window:
+            self.rt_window = rt_window
+            self.rt_window_changed.emit()
         if (integration, style) != (self.integration, self.curve_style):
             self.integration, self.curve_style = integration, style
             self.changed.emit()
@@ -306,6 +357,7 @@ class ChromatogramPanel(BasePanel):
         self.draw_options = DrawOptions(self)
         self.draw_options.add_menus(self.plot)
         self.draw_options.changed.connect(self._redraw_keeping_view)
+        self.draw_options.rt_window_changed.connect(self.invalidate)
         settings_manager().changed.connect(self._on_settings_changed)
         # Masses overlaid now, to redraw only when "peaking here" changes them after a pan/zoom
         self._overlaid: list = []
@@ -702,7 +754,17 @@ class ChromatogramPanel(BasePanel):
         t = np.concatenate([c.t for c in curves])
         order = np.argsort(t, kind="stable")
         t, y = t[order], np.concatenate([c.y for c in curves])[order]
-        if sel.rt is None:
+        peaks = (
+            self.data.compound_peaks(sel.measurement_id, sel.compound_idxs)
+            if sel.compound_idx is not None
+            else None
+        )
+        x_range = (
+            None
+            if sel.rt is None
+            else rt_range(peaks, self.draw_options.rt_window, sel.rt)
+        )
+        if x_range is None:
             # the whole chromatogram: from the data, not autoRange (the curves are
             # clipped to the view, their bounds would be those of the previous view)
             bottom, top = float(np.min(y)), float(np.max(y))
@@ -710,7 +772,7 @@ class ChromatogramPanel(BasePanel):
             self.plot.setXRange(float(np.min(t)), float(np.max(t)), padding=0.02)
             self.plot.setYRange(bottom - 0.02 * span, top + 0.05 * span, padding=0)
             return
-        x0, x1 = sel.rt - RT_HALF_WINDOW, sel.rt + RT_HALF_WINDOW
+        x0, x1 = x_range
         mask = (t >= x0) & (t <= x1)
         if not mask.any():
             self.plot.setXRange(x0, x1, padding=0)
@@ -724,8 +786,7 @@ class ChromatogramPanel(BasePanel):
                 top = float(y[near].max())
 
         # Zoom on the selected compounds' peaks on these curves, if any
-        if sel.compound_idx is not None and sel.mass is not TIC:
-            peaks = self.data.compound_peaks(sel.measurement_id, sel.compound_idxs)
+        if peaks is not None and sel.mass is not TIC:
             apexes = [
                 float(np.interp(on["rt_s"], c.t, c.y).max())
                 for c in curves

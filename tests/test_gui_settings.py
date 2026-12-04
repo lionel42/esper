@@ -17,6 +17,7 @@ from esper.gui.settings import (  # noqa: E402
     CurveStyle,
     Integration,
     Intensity,
+    RtWindow,
     Settings,
     SettingsManager,
 )
@@ -50,6 +51,23 @@ def test_choices_from_json():
     assert loaded.chromatogram_style is CurveStyle.LINES  # the default
     assert loaded.spectrum_intensity is Intensity.FIT_AREA
     assert Settings.from_json(loaded.to_json()) == loaded
+
+
+def test_rt_window_from_json():
+    default = Settings().chromatogram_rt_window
+    assert default is RtWindow.D1  # one peak duration before and after the peak
+    assert default.durations == 1.0 and default.half_width is None
+    loaded = Settings.from_json(json.dumps({"chromatogram_rt_window": "120"}))
+    assert loaded.chromatogram_rt_window is RtWindow.S120
+    assert loaded.chromatogram_rt_window.half_width == 120.0
+    assert loaded.chromatogram_rt_window.durations is None
+    assert RtWindow.D05.durations == 0.5
+    loaded = Settings.from_json(json.dumps({"chromatogram_rt_window": "all"}))
+    window = loaded.chromatogram_rt_window
+    assert window.half_width is None and window.durations is None
+    assert Settings.from_json(loaded.to_json()) == loaded
+    bogus = Settings.from_json(json.dumps({"chromatogram_rt_window": "7"}))
+    assert bogus.chromatogram_rt_window is RtWindow.D1  # the default
 
 
 def test_panels_from_json():

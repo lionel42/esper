@@ -93,3 +93,83 @@ def test_masses_instead_of_main():
     # a GCwerks scan: the main unit mass stands for the masses measured around it
     assert masses_instead_of_main(peaks, (0,), {117, 116.9, 117.1}) == []
     assert masses_instead_of_main(peaks, (2,), {82}) == []
+
+
+def test_rt_window_resets_the_view(app, tmp_path, monkeypatch):
+    """Choosing another rt range sets the view again (rt_window_changed), it is not a
+    redraw keeping the view (changed)."""
+    from dataclasses import replace
+
+    from esper.gui import settings as settings_module
+    from esper.gui.panels.chromatogram import DrawOptions
+    from esper.gui.settings import CurveStyle, RtWindow, SettingsManager
+
+    manager = SettingsManager(tmp_path / "settings.json")
+    monkeypatch.setattr(settings_module, "_manager", manager)
+    options = DrawOptions()
+    assert options.rt_window is RtWindow.D1
+    signals = []
+    options.changed.connect(lambda: signals.append("changed"))
+    options.rt_window_changed.connect(lambda: signals.append("rt"))
+    options.set("chromatogram_rt_window", RtWindow.S120)
+    assert options.rt_window is RtWindow.S120 and signals == ["rt"]
+    manager.update(replace(manager.settings, chromatogram_style=CurveStyle.POINTS))
+    assert signals == ["rt", "changed"]
+
+
+def _peaks(**columns):
+    """Peaks of the selected compounds, the columns not given NaN."""
+    import numpy as np
+    import pandas as pd
+
+    n = len(next(iter(columns.values())))
+    names = ["compound_idx", "prominence", "rt_s", "start_s", "stop_s"]
+    names += ["left_base_s", "right_base_s", "width_s", "fit_rt_s", "fit_sigma_s"]
+    return pd.DataFrame({c: columns.get(c, [np.nan] * n) for c in names})
+
+
+def test_rt_range():
+    import numpy as np
+    import pandas as pd
+
+    from esper.gui.panels.chromatogram import (
+        FALLBACK_HALF_WINDOW,
+        FWHM_PER_SIGMA,
+        rt_range,
+    )
+    from esper.gui.settings import RtWindow
+    from esper.integration import N_HWHM
+
+    # A peak of the extraction: its integration bounds (3 half widths, within the
+    # prominence bases), 100-1 .. 100+2 s: 3 s long; of its compound the most prominent
+    extraction = _peaks(
+        compound_idx=[1, 1],
+        prominence=[10.0, 50.0],
+        rt_s=[100.0, 100.0],
+        start_s=[99.0, 99.0],
+        stop_s=[101.0, 101.0],
+        left_base_s=[0.0, 99.0],
+        right_base_s=[200.0, 102.0],
+    )
+    assert rt_range(extraction, RtWindow.D1, 100.0) == (96.0, 105.0)
+    assert rt_range(extraction, RtWindow.D2, 100.0) == (93.0, 108.0)
+    assert rt_range(extraction, RtWindow.S30, 100.0) == (70.0, 130.0)
+    assert rt_range(extraction, RtWindow.ALL, 100.0) is None
+    # A peak split by the fit: N_HWHM half widths of its fitted shape
+    fit = _peaks(compound_idx=[2], prominence=[5.0], rt_s=[0.0])
+    fit["fit_rt_s"], fit["fit_sigma_s"] = 200.0, 1.0
+    half = N_HWHM * FWHM_PER_SIGMA / 2
+    np.testing.assert_allclose(
+        rt_range(fit, RtWindow.D05, 200.0), (200 - 2 * half, 200 + 2 * half)
+    )
+    # Several compounds: around all, widened by the longest duration
+    lo, hi = rt_range(pd.concat([extraction, fit]), RtWindow.D1, 100.0)
+    np.testing.assert_allclose((lo, hi), (99 - 2 * half, 200 + 3 * half))
+    # No duration known (a target not found, no width): the fallback half width
+    assert rt_range(None, RtWindow.D1, 50.0) == (
+        50.0 - FALLBACK_HALF_WINDOW,
+        50.0 + FALLBACK_HALF_WINDOW,
+    )
+    assert rt_range(
+        _peaks(compound_idx=[3], prominence=[1.0], rt_s=[50.0]), RtWindow.D1, 50.0
+    ) == (20.0, 80.0)

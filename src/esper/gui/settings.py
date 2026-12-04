@@ -80,6 +80,42 @@ class CurveStyle(StrEnum):
         return self.value
 
 
+class RtWindow(StrEnum):
+    """rt range shown in the chromatograms around the selected compound: a number of peak
+    durations before and after its peak, a half width [s], or the whole chromatogram."""
+
+    D05 = "0.5d"
+    D1 = "1d"
+    D2 = "2d"
+    D5 = "5d"
+    S10 = "10"
+    S30 = "30"
+    S60 = "60"
+    S120 = "120"
+    S300 = "300"
+    ALL = "all"
+
+    @property
+    def durations(self) -> float | None:
+        """Peak durations shown before and after the peak, None for the others."""
+        return float(self.value[:-1]) if self.value.endswith("d") else None
+
+    @property
+    def half_width(self) -> float | None:
+        """[s], None for the others."""
+        return float(self.value) if self.value.isdigit() else None
+
+    @property
+    def text(self) -> str:
+        """In the menus."""
+        if self is RtWindow.ALL:
+            return "whole chromatogram"
+        if self.durations is not None:
+            n = f"{self.durations:g}"
+            return f"± {n} peak duration{'' if self.durations <= 1 else 's'}"
+        return f"± {self.value} s"
+
+
 def _choice(value, default: StrEnum) -> StrEnum:
     """``value`` (of a settings file) as a member of the enum of ``default``, ``default``
     if it is none of them."""
@@ -97,6 +133,8 @@ class Settings:
     chromatogram_integration: Integration = Integration.FIT
     # How the chromatograms are drawn
     chromatogram_style: CurveStyle = CurveStyle.LINES
+    # rt range shown in the chromatograms around the selected compound
+    chromatogram_rt_window: RtWindow = RtWindow.D1
     # Details shown in the chromatogram panel: item key -> shown (gui.panels.
     # chromatogram_info.INFO_ITEMS; the items not in it have their default)
     chromatogram_info: dict[str, bool] = field(default_factory=dict)
