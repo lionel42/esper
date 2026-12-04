@@ -24,7 +24,7 @@ they have to do**. You only read and summarise; you never change anything else.
 
 ## The page
 Write one self-contained HTML file (inline CSS, no script, no external font or link other than
-the pull requests) to the path given in the prompt. Light and dark (`prefers-color-scheme`),
+the pull requests, the `file://` report and the `esper://` links below) to the path given in the prompt. Light and dark (`prefers-color-scheme`),
 readable on a phone, system font, max width ~860 px.
 
 Order:
@@ -44,6 +44,11 @@ Order:
    `statusCheckRollup`), age in days. Flag those open > 7 days and those whose CI fails.
 6. **Pipeline health**: one line per stage (status, duration); for a failure, the error lines from the log
    and what it means. Mention runs that esper update marked failed if the analysis report lists them.
+
+**Links into esper.** Each `cmpN` (and each finding without a cmp) of the run analysed is a link
+that opens esper on it: copy the `esper://open?...` URL of that finding from the analysis report (it
+writes them with `C.link`), as `<a href="esper://open?...">cmp229</a>` (`&` written `&amp;` in the
+attribute). Never make one up: a finding the report gives no link for stays plain text.
 
 Write plainly: short sentences, numbers with units, compound names as in esper, `cmpN` for compounds.
 No praise, no filler, nothing you did not read in the inputs. If an input is missing, say so on the

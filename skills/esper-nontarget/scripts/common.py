@@ -57,6 +57,20 @@ def use_data_dir(path):
     _con.cache_clear()
 
 
+def link(run, cmp=None, target=None, rt=None, mass=None, text=None):
+    """Markdown link that opens esper on the run at a compound, a target or an rt
+    (``esper://open?dir=...&run=...&cmp=...``, see ``esper.link``). ``text`` defaults
+    to ``cmp<N>``, else the target, else the run name. Give ``rt`` (and ``mass``, the
+    marker ion) when there is no compound: e.g. a HIDDEN or missed compound."""
+    from esper.link import make_link
+
+    run = run_name(run)
+    url = make_link(run, cmp=cmp, target=target, rt=rt, mass=mass, data_dir=DATA_DIR)
+    if text is None:
+        text = f"cmp{cmp}" if cmp is not None else target or run
+    return f"[{text}]({url})"
+
+
 def sql(query, params=(), con=None):
     return pd.read_sql(query, con or _con(), params=params)
 

@@ -248,12 +248,24 @@ Then "Library / sheet issues" (missing spectra, wrong sheet rts) and **"Processi
 Start the report with what changed versus the findings log: new issues, open issues seen again,
 open issues no longer present (fixed in esper?).
 
+**Links into esper.** Write every cmp of the saved report as a link that opens esper on it:
+`C.link(RUN, cmp=229)` → `[cmp229](esper://open?dir=<data dir>&run=<run>&cmp=229)` (the user
+clicks it in VS Code or a browser; esper shows that run and compound). A finding without a cmp of
+its own (HIDDEN, missed) links to where it is: `C.link(RUN, target=<sheet name>, rt=<rt>, mass=<marker ion>,
+text=<name>)`, or `C.link(RUN, rt=..., mass=..., text=...)` when it is not a target. Make the links with
+`C.link` (it adds the data directory and quotes names), never by hand, and only for runs of the esper data
+directory (not for the runs before 261110). In a sandbox (`C.use_data_dir`) the links point at the sandbox.
+
 ### 8. Update the findings log (always, last step)
 - `findings.md`: for each open issue seen again, update `last seen` and `n runs` (and RT/ΔRI if
   it moved); add new issues; move an issue to "Settled" when it has been explained, or note
   "not seen in <run>" when it disappears (remove after ~5 consecutive absences). Add library/sheet
   issues, unexplained real peaks and episodes (air: compounds, first / last run, factor). Edit in place,
   keep it short; no per-run narrative.
+  Links (step 7, `C.link`): in the open issues table the `last seen` run is a link to the issue in that run
+  (its cmp, else target + rt + marker ion, else rt + marker ion; text = the run name), and each `cmpN`
+  written in `esper does` links to that compound of the run it names. Add them to the rows you touch that
+  have none yet; leave the runs before 261110 (not in the esper data directory) as plain text.
 - `processing_issues.md` (same folder; create it with a `# Processing problems` title if missing): one
   step 6 hand-off per problem, updated in place (`seen in`, new evidence), never duplicated. Mark one
   `fixed?` when it is no longer seen after a software change, and remove it after ~5 runs without it.
@@ -326,3 +338,9 @@ open issues no longer present (fixed in esper?).
 - nist_CH / nist_CHON names are the file names, with or without a space after the comma (`Pentane,2,3-dimethyl-`,
   `Hexane, 2,4-dimethyl-`); common names like 2,3-dimethylpentane are not keys. Find the key with
   `[k for k in C.load_spectra() if "imethylpentane" in k]`.
+- triage.py's `nospec` only looks up the target name; `sheet_status.py` also follows aliases and the chemical name
+  (1-chloropropane_s → `n-propylchloride`, nist). Check a "nospec" target with `sheet_status.py` before calling it unnameable.
+- `history.py` silently skips runs with < 2 RI references. Empty runs (no sample: only N2/O2/Ar, ~60 peaks; 261129.1113–.1543) appear only in
+  that skip list. Look at it, and at the run after such a gap: it can hold stray peaks (an early Xe peak taken as Xe-A in 261129.1713).
+- One-ion compounds can be *valid*: a lone m/z 43 on a noise plateau scores 0.96 against acetone / ethyl acetate / butanone.
+  Look at the trace before accepting a valid few-ions name.
