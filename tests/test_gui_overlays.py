@@ -230,3 +230,29 @@ def test_hidden_panel_shows_the_new_selection(app, tmp_path, monkeypatch):
     assert lo < RT < hi and hi - lo < 100
     panel.close()
     data.close()
+
+
+def test_rt_range_menus_in_sync(app, tmp_path, monkeypatch):
+    """An rt range chosen in the menu of one plot is checked in the others."""
+    from esper.gui import settings as settings_module
+    from esper.gui.panels.chromatogram import DrawOptions
+    from esper.gui.settings import RtWindow, SettingsManager
+
+    monkeypatch.setattr(
+        settings_module, "_manager", SettingsManager(tmp_path / "settings.json")
+    )
+    options = DrawOptions()
+    plots = [pg.PlotWidget(), pg.PlotWidget()]
+    for plot in plots:
+        options.add_menus(plot)
+
+    def checked(plot):
+        menu = next(
+            m
+            for m in plot.getViewBox().menu.findChildren(QtWidgets.QMenu)
+            if m.title() == "rt range"
+        )
+        return [a.text() for a in menu.actions() if a.isChecked()]
+
+    options.set("chromatogram_rt_window", RtWindow.S120)
+    assert checked(plots[0]) == checked(plots[1]) == [RtWindow.S120.text]

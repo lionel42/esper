@@ -196,7 +196,7 @@ class CompoundTablePanel(TablePanel):
         )
         dialog.exec()
         if dialog.saved:  # runs fitted again: their peaks and compounds read again
-            self.selection.identification_edited()
+            self.selection.refitted()
 
     def _merge(self, measurement_id: int, compound_idxs: tuple[int, ...]) -> None:
         main, *others = compound_idxs

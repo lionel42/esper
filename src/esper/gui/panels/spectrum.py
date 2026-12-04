@@ -285,7 +285,11 @@ class SpectrumPanel(BasePanel):
         if not self.loader.libraries.is_loaded(library):
             # A library not enabled, chosen in a search
             self.loader.ensure(all_libraries=True)
-            self.reference_label.setText("Loading libraries…")
+            self.reference_label.setText(
+                f"Library {html.escape(library)} could not be read"
+                if self.loader.has_failed(library)
+                else "Loading libraries…"
+            )
             return None
         reference = self.settings.libraries.spectrum(library, name)
         if reference is None or not len(reference) or reference.intensities.max() <= 0:

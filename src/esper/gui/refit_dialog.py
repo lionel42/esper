@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -340,16 +340,31 @@ class RefitDialog(QDialog):
         box = QGroupBox("Masses (one override each)")
         self.mass_list = QListWidget()
         self.mass_list.setMaximumHeight(110)
-        # the masses of the compound, then the expected ions of the target
+        self._opened_mass = mass  # listed first even if no peak nor ion of the target
+        self._fill_masses(target, [] if mass is None else [mass])
+        self.mass_list.itemChanged.connect(lambda _: self._on_masses_changed())
+        self.preview_mass = QComboBox()
+        self.preview_mass.currentIndexChanged.connect(lambda _: self._on_preview_mass())
+        layout = QFormLayout(box)
+        layout.addRow(self.mass_list)
+        layout.addRow("Preview:", self.preview_mass)
+        return box
+
+    def _fill_masses(self, target: str | None, checked: list) -> None:
+        """The masses of the compound, then the expected ions of the target (the mass
+        the dialog was opened on first); those of ``checked`` checked, else the first."""
+        first = self._opened_mass
         ions = (
             []
             if target is None
             else self.data.target_masses(self.measurement_id, target)
         )
         masses = list(dict.fromkeys([*self.peaks["mass"], *ions]))
-        if mass is not None and mass not in masses:
-            masses.insert(0, mass)
-        checked = mass if mass in masses else (masses[0] if masses else None)
+        if first is not None and first not in masses:
+            masses.insert(0, first)
+        checked = [m for m in checked if m in masses] or masses[:1]
+        self.mass_list.blockSignals(True)
+        self.mass_list.clear()
         for m in masses:
             heights = self.peaks.loc[self.peaks["mass"] == m, "height"]
             text = mass_label(m) + (
@@ -359,16 +374,10 @@ class RefitDialog(QDialog):
             item.setData(MASS_ROLE, m)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(
-                Qt.CheckState.Checked if m == checked else Qt.CheckState.Unchecked
+                Qt.CheckState.Checked if m in checked else Qt.CheckState.Unchecked
             )
             self.mass_list.addItem(item)
-        self.mass_list.itemChanged.connect(lambda _: self._on_masses_changed())
-        self.preview_mass = QComboBox()
-        self.preview_mass.currentIndexChanged.connect(lambda _: self._on_preview_mass())
-        layout = QFormLayout(box)
-        layout.addRow(self.mass_list)
-        layout.addRow("Preview:", self.preview_mass)
-        return box
+        self.mass_list.blockSignals(False)
 
     def _window_box(self) -> QGroupBox:
         box = QGroupBox("Window fitted (in this run; follows the target in the others)")
@@ -424,6 +433,17 @@ class RefitDialog(QDialog):
         self.max_peaks.setToolTip(
             "At most this many peaks. –: with positions, exactly them; else up to 2"
             " more where the data show a coelution"
+        )
+        # at least min, at most max (–: no limit): kept min <= max
+        self.min_peaks.valueChanged.connect(
+            lambda n: (
+                self.max_peaks.setValue(n) if 0 < self.max_peaks.value() < n else None
+            )
+        )
+        self.max_peaks.valueChanged.connect(
+            lambda n: (
+                self.min_peaks.setValue(n) if 0 < n < self.min_peaks.value() else None
+            )
         )
         layout = QFormLayout(box)
         layout.addRow(self.position_list)
@@ -745,6 +765,8 @@ class RefitDialog(QDialog):
         return center - RT_HALF_WINDOW_S, center + RT_HALF_WINDOW_S
 
     def _on_target_changed(self) -> None:
+        self._fill_masses(self.target, self.masses())
+        self._relative = None  # relative to the reference of the previous target
         self.reference = self._reference()
         usable = self._update_reference_label()
         for button in (self.preview_button, self.save_button):
@@ -841,15 +863,25 @@ class RefitDialog(QDialog):
         self._on_preview_mass()
 
     def _load(self, fit_override: FitOverride | None) -> None:
-        """The dialog from an override, else from the fit of the data directory."""
-        if fit_override is None or self.reference is None:
+        """The dialog from an override, else from the fit of the data directory (all
+        the runs); without a reference rt in the run shown, the window and positions of
+        the override are placed in the next run that has one."""
+        if fit_override is None:
             self._fill_params(FitOverrideParams.from_config(self.base))
+            self._fill_scope(FitOverride(self.target or "", 0.0, 0.0, 0.0))
             lo, hi = self._default_window()
             self._set_window(lo, hi)
             self._set_positions([])
             return
         self._fill_params(fit_override.params)
         self._fill_scope(fit_override)
+        if self.reference is None:
+            self._relative = (
+                fit_override.rt_from,
+                fit_override.rt_to,
+                list(fit_override.params.positions),
+            )
+            return
         self._set_window(*fit_override.window(self.reference))
         self._set_positions(list(fit_override.starts(self.reference)))
 
@@ -1099,7 +1131,13 @@ class RefitDialog(QDialog):
             return
         old = {m: self._existing(m) for m in masses}
         new = [
-            self.fit_override(m, None if old[m] is None else old[m].fit_override_id)
+            self.fit_override(m)
+            if old[m] is None
+            else replace(
+                self.fit_override(m, old[m].fit_override_id),
+                created_at=old[m].created_at,
+                note=old[m].note,
+            )
             for m in masses
         ]
         runs = self._runs(new + [o for o in old.values() if o is not None])

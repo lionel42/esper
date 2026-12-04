@@ -61,6 +61,8 @@ COMPOUNDS_WITH_BEST = f"""
 """
 # Columns of the measurements added to the rows of the queries across measurements
 MEASUREMENT_COLUMNS = ["name", "acq_datetime", "sample_type", "port"]
+# The run type of the runs without one (a name not of the usual form), in the plots
+UNKNOWN_SAMPLE_TYPE = "unknown"
 # Ions of the compounds in the results (main, 2nd, ...: at most this many), with these
 # columns of their peak
 MAX_IONS = 20
@@ -107,7 +109,11 @@ class EsperData:
     def __init__(self, data_dir: Path, chromatogram_cache_size: int = 64) -> None:
         self.data_dir = Path(data_dir)
         self.con = db.connect(self.data_dir, readonly=True)
-        self._create_compound_view()
+        try:
+            self._create_compound_view()
+        except BaseException:
+            self.con.close()
+            raise
         self._measurements: pd.DataFrame | None = None
         self.chromatograms = ChromatogramStore(
             self._chromatogram_path, chromatogram_cache_size
@@ -322,7 +328,13 @@ class EsperData:
         return self._measurements
 
     def sample_types(self) -> list[str]:
-        return sorted(self.measurements["sample_type"].dropna().unique())
+        """The run types of the plots: of the runs, then ``UNKNOWN_SAMPLE_TYPE`` if some
+        have none (``_with_measurement``)."""
+        sample_type = self.measurements["sample_type"]
+        types = sorted(sample_type.dropna().unique())
+        if sample_type.isna().any() and UNKNOWN_SAMPLE_TYPE not in types:
+            types.append(UNKNOWN_SAMPLE_TYPE)
+        return types
 
     def candidate_names(self, valid_only: bool) -> pd.Series:
         """Number of compounds of all measurements with each main name (aliases resolved)."""
@@ -674,9 +686,15 @@ class EsperData:
 
     def _with_measurement(self, df: pd.DataFrame, how: str = "left") -> pd.DataFrame:
         """Rows with a measurement_id, with the ``MEASUREMENT_COLUMNS`` of their
-        measurement and its position in the measurements (``measurement_pos``)."""
+        measurement (sample_type ``UNKNOWN_SAMPLE_TYPE`` if it has none: plotted too)
+        and its position in the measurements (``measurement_pos``)."""
         df = df.join(
             self.measurements[MEASUREMENT_COLUMNS], on="measurement_id", how=how
+        )
+        known = df["measurement_id"].isin(self.measurements.index)
+        df["sample_type"] = df["sample_type"].astype(object)
+        df["sample_type"] = df["sample_type"].where(
+            ~known | df["sample_type"].notna(), UNKNOWN_SAMPLE_TYPE
         )
         df["measurement_pos"] = self.measurements.index.get_indexer(
             df["measurement_id"]

@@ -354,3 +354,57 @@ def test_caches_per_instance(selection):
         other.close()
     # Closing drops the cached data frames
     assert "compounds" not in other.__dict__
+
+
+def test_compound_made_by_the_fit_found_again_after_a_refit(selection):
+    """A refit makes the compounds of the fit again, renumbered: the one selected is
+    found again (its candidate near its rt), not another one of the old number."""
+    data = selection.data
+    con = db.connect(data.data_dir)
+    with con:
+        con.execute("UPDATE compound SET source = 'fit' WHERE compound_idx = 1")
+    con.close()
+    data.reload()
+    selection.select_compound(1, 1)
+    assert selection.candidate == "Unknown X"
+    con = db.connect(data.data_dir)  # the refit: compound 1 made again as 3
+    with con:
+        con.execute("UPDATE peak SET compound_idx = NULL WHERE compound_idx = 1")
+        con.execute("DELETE FROM compound WHERE compound_idx = 1")
+        con.execute(
+            "INSERT INTO compound (measurement_id, compound_idx, rt_mean_s,"
+            " valid_candidate, compound_name, prominence_sum, source)"
+            " VALUES (1, 3, 401.0, 1, 'Unknown X', 1, 'fit')"
+        )
+    con.close()
+    data.reload()
+    changes = []
+    selection.changed.connect(changes.append)
+    selection.refitted()
+    assert selection.compound_idx == 3 and selection.candidate == "Unknown X"
+    assert "identification" in changes[-1]
+
+
+def test_compound_of_the_extraction_kept_after_a_refit(selection):
+    selection.select_compound(1, 1)
+    selection.refitted()
+    assert selection.compound_idx == 1
+
+
+def test_runs_without_sample_type_plotted(selection):
+    """A run without sample type (a name not of the usual form): 'unknown' in the
+    plots, not left out."""
+    data = selection.data
+    con = db.connect(data.data_dir)
+    with con:
+        con.execute(
+            "UPDATE measurement SET sample_type = 'air' WHERE measurement_id = 1"
+        )
+    con.close()
+    data.reload()
+    df = data.results("CFC-12", valid_only=False)
+    assert df.set_index("measurement_id")["sample_type"].to_dict() == {
+        1: "air",
+        2: "unknown",
+    }
+    assert data.sample_types() == ["air", "unknown"]

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -39,6 +40,8 @@ from esper.link import Link, LinkError, parse_link
 
 # Tabs, in order; the first one shows the chromatogram of the selection
 VIEWS: list[type[BaseView]] = [ChromatogramsView, ResultsView, SearchView, MassCalView]
+# A link received while a dialog is open: tried again every [ms]
+LINK_RETRY_MS = 500
 
 
 class MainWindow(QMainWindow):
@@ -46,6 +49,10 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.data: EsperData | None = None
         self.selection: Selection | None = None
+        # A link received while a dialog is open, opened when it is closed
+        self._pending_link: str | None = None
+        self._link_timer = QTimer(self, interval=LINK_RETRY_MS)
+        self._link_timer.timeout.connect(self._open_pending_link)
         self.setWindowTitle("esper")
         self.resize(1350, 900)
 
@@ -181,8 +188,8 @@ class MainWindow(QMainWindow):
         """Open a data directory; False (and the one open kept) if it cannot be."""
         try:
             data = EsperData(data_dir)
-        except (FileNotFoundError, ValueError, db.SchemaVersionError) as e:
-            QMessageBox.critical(self, "esper", str(e))
+        except (OSError, ValueError, sqlite3.Error, db.SchemaVersionError) as e:
+            QMessageBox.critical(self, "esper", f"Cannot open {data_dir}: {e}")
             return False
 
         while self.stack.count():
@@ -211,13 +218,30 @@ class MainWindow(QMainWindow):
         return True
 
     def open_link_url(self, url: str) -> None:
-        """Open an ``esper://`` link (received from another ``esper gui``)."""
+        """Open an ``esper://`` link (received from another ``esper gui``); when a
+        dialog is open (an edit, a refit running), once it is closed: the link may open
+        another data directory, closing the data the dialog uses."""
+        if QApplication.activeModalWidget() is not None:
+            self._pending_link = url  # the last one
+            self._link_timer.start()
+            self.statusBar().showMessage(
+                "Link received: shown when the dialog is closed", 5000
+            )
+            return
         try:
             link = parse_link(url)
         except LinkError as e:
             QMessageBox.warning(self, "esper", str(e))
             return
         self.open_link(link)
+
+    def _open_pending_link(self) -> None:
+        if QApplication.activeModalWidget() is not None:
+            return
+        self._link_timer.stop()
+        url, self._pending_link = self._pending_link, None
+        if url is not None:
+            self.open_link_url(url)
 
     def open_link(self, link: Link) -> None:
         """Show the run and compound of a link, opening its data directory if needed."""

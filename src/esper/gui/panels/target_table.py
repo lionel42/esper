@@ -125,7 +125,7 @@ class TargetTablePanel(TablePanel):
         )
         dialog.exec()
         if dialog.saved:  # runs fitted again: their peaks and compounds read again
-            self.selection.identification_edited()
+            self.selection.refitted()
 
     def current_key(self):
         return self.selection.target

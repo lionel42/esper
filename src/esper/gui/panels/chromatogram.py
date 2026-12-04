@@ -339,6 +339,7 @@ class _ChoiceSync(QObject):
         super().__init__(menu)
         self.options, self.name, self.actions = options, name, actions
         options.changed.connect(self.sync)
+        options.rt_window_changed.connect(self.sync)  # changes alone
 
     def sync(self) -> None:
         self.actions[getattr(self.options.settings.settings, self.name)].setChecked(
@@ -410,8 +411,9 @@ class ChromatogramPanel(BasePanel):
         self._keep_range = False
         super().on_selection_changed(fields)
 
-    def _overlay_masses(self) -> list[int | None]:
-        """Masses to overlay on the main one (None: TIC), in display order."""
+    def _overlay_masses(self, x_range=None) -> list[int | None]:
+        """Masses to overlay on the main one (None: TIC), in display order; "peaking
+        here": in ``x_range`` (the view if None)."""
         sel = self.selection
         checked = self.overlays.checked
         compound_masses = (
@@ -431,7 +433,7 @@ class ChromatogramPanel(BasePanel):
                 if f"rank{rank}" in checked and len(compound_masses) >= rank:
                     masses.append(compound_masses[rank - 1])
         if "peaking" in checked and "all" not in checked:
-            masses.extend(self._peaking_masses())
+            masses.extend(self._peaking_masses(x_range))
         # Expected ions of the target; always when the target is not found in the measurement
         if sel.target is not None and ("target" in checked or sel.compound_idx is None):
             masses.extend(self.data.target_masses(sel.measurement_id, sel.target))
@@ -462,9 +464,10 @@ class ChromatogramPanel(BasePanel):
             {sel.mass, *measured},
         )
 
-    def _peaking_masses(self) -> list[int]:
-        """Masses with a peak apex in the visible rt range, most prominent first."""
-        lo, hi = self.plot.viewRange()[0]
+    def _peaking_masses(self, x_range=None) -> list[int]:
+        """Masses with a peak apex in the rt range (the view if None), most prominent
+        first."""
+        lo, hi = self.plot.viewRange()[0] if x_range is None else x_range
         peaks = self.data.peaks(self.selection.measurement_id)
         here = peaks[(peaks["rt_s"] >= lo) & (peaks["rt_s"] <= hi)]
         return [
@@ -535,7 +538,9 @@ class ChromatogramPanel(BasePanel):
         )
         selected.remove(main)
         selected.insert(0, main)
-        overlay_masses = self._overlaid = self._overlay_masses()
+        # "peaking here": in the range about to be shown, not in the previous view
+        shown_range = view_range[0] if keep_range else self._x_range()
+        overlay_masses = self._overlaid = self._overlay_masses(shown_range)
         frame = (
             self.data.chromatogram_frame(sel.measurement_id)
             if len(overlay_masses) > READ_ALL_ABOVE
@@ -782,6 +787,22 @@ class ChromatogramPanel(BasePanel):
         if compound_idx != NO_COMPOUND:
             self.selection.select_compound(self.selection.measurement_id, compound_idx)
 
+    def _compound_peaks(self) -> pd.DataFrame | None:
+        sel = self.selection
+        if sel.compound_idx is None:
+            return None
+        return self.data.compound_peaks(sel.measurement_id, sel.compound_idxs)
+
+    def _x_range(self) -> tuple[float, float]:
+        """The rt range of the selection (``rt_range``; the whole run: infinite)."""
+        sel = self.selection
+        x_range = (
+            None
+            if sel.rt is None
+            else rt_range(self._compound_peaks(), self.draw_options.rt_window, sel.rt)
+        )
+        return (-np.inf, np.inf) if x_range is None else x_range
+
     def _set_range(self, curves: list[Curve]) -> None:
         """The range of the curves: around the selected compound, zoomed on its peaks on
         them (the whole chromatogram without one)."""
@@ -789,17 +810,9 @@ class ChromatogramPanel(BasePanel):
         t = np.concatenate([c.t for c in curves])
         order = np.argsort(t, kind="stable")
         t, y = t[order], np.concatenate([c.y for c in curves])[order]
-        peaks = (
-            self.data.compound_peaks(sel.measurement_id, sel.compound_idxs)
-            if sel.compound_idx is not None
-            else None
-        )
-        x_range = (
-            None
-            if sel.rt is None
-            else rt_range(peaks, self.draw_options.rt_window, sel.rt)
-        )
-        if x_range is None:
+        peaks = self._compound_peaks()
+        x_range = self._x_range()
+        if not np.isfinite(x_range).all():
             # the whole chromatogram: from the data, not autoRange (the curves are
             # clipped to the view, their bounds would be those of the previous view)
             bottom, top = float(np.min(y)), float(np.max(y))

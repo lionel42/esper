@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
+from esper.fitting import SOURCE_FIT
 from esper.gui.data import EsperData
 
 
@@ -211,6 +212,23 @@ class Selection(QObject):
         for k in changed:
             setattr(self, k, values[k])
         self.changed.emit(changed | {"identification"})
+
+    def refitted(self) -> None:
+        """Runs were fitted again (the data read again): the compounds made by the fit
+        are made again, renumbered; a selected one is found again as when changing
+        measurement (the compound of its target, else of its candidate near its rt, else
+        its rt). Then ``identification_edited``."""
+        if self.measurement_id is not None and self.compound_idxs:
+            compounds = self.data.compounds(self.measurement_id)
+            source = compounds.get("source")
+            remade = any(
+                i not in compounds.index
+                or (source is not None and source.at[i] == SOURCE_FIT)
+                for i in self.compound_idxs
+            )
+            if remade:
+                self.select_measurement(self.measurement_id)
+        self.identification_edited()
 
     def select_reference(self, reference: tuple[str, str] | None) -> None:
         self._set(reference=reference)

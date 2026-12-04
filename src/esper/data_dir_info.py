@@ -60,14 +60,14 @@ def describe(data_dir: Path, con: sqlite3.Connection) -> list[Section]:
     except ValueError as e:  # an invalid esper.yaml: say it, describe the rest
         config = {"error": str(e)}
     return [
-        _location(data_dir, config),
+        _location(data_dir, config, con),
         _database(con),
         _measurements(con, config),
         _targets(con, config),
     ]
 
 
-def _location(data_dir: Path, config: dict) -> Section:
+def _location(data_dir: Path, config: dict, con: sqlite3.Connection) -> Section:
     section = Section("Location")
     section.add("Path", data_dir.resolve())
     config_path = data_dir / db.CONFIG_FILENAME
@@ -75,14 +75,26 @@ def _location(data_dir: Path, config: dict) -> Section:
         section.add("esper.yaml", config["error"])
     else:
         section.add("esper.yaml", config_path if config_path.is_file() else "none")
-    path = db.db_path(data_dir)
-    stat = path.stat()
-    modified = datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="minutes")
-    section.add(
-        "Database", f"{path} ({_size(stat.st_size)}, modified {_when(modified)})"
-    )
+    # the database open (not read from esper.yaml again: it may be invalid, or changed)
+    path = _database_file(con)
+    if path is not None and path.is_file():
+        stat = path.stat()
+        modified = datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="minutes")
+        section.add(
+            "Database", f"{path} ({_size(stat.st_size)}, modified {_when(modified)})"
+        )
+    else:
+        section.add("Database", path if path is not None else "in memory")
     section.add("Chromatograms", db.chromatograms_dir(data_dir))
     return section
+
+
+def _database_file(con: sqlite3.Connection) -> Path | None:
+    """The file of the main database of a connection (None: in memory)."""
+    for _, name, file in con.execute("PRAGMA database_list"):
+        if name == "main":
+            return Path(file) if file else None
+    return None
 
 
 def _database(con: sqlite3.Connection) -> Section:

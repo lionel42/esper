@@ -24,8 +24,9 @@ class BestMatchesPanel(TablePanel):
     """
 
     title = "Best matches"
-    watches = {"measurement_id", "compound_idx", "compound_idxs"}
-    follows = {"reference", "identification"}
+    # "identification": also after a refit (the spectrum of the compound changed)
+    watches = {"measurement_id", "compound_idx", "compound_idxs", "identification"}
+    follows = {"reference"}
     default_sort = ("score", Qt.SortOrder.DescendingOrder)
     search_reloads = True
 

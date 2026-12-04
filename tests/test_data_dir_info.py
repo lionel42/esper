@@ -111,3 +111,15 @@ def test_esper_info(data_dir, tmp_path_factory, capsys):
     empty = tmp_path_factory.mktemp("empty")
     assert main(["info", str(empty)]) == 1  # no database: said, no traceback
     assert "No esper database" in capsys.readouterr().err
+
+
+def test_describe_with_an_invalid_config(data_dir):
+    """An esper.yaml made invalid while the data directory is open: said, and the rest
+    described, the database being the one open."""
+    con = db.connect(data_dir, readonly=True)
+    (data_dir / "esper.yaml").write_text("instrument: [tofwerk\n")
+    sections = describe(data_dir, con)
+    con.close()
+    location = dict(sections[0].rows)
+    assert location["Database"].startswith(str(data_dir / "esper.sqlite"))
+    assert location["esper.yaml"] != str(data_dir / "esper.yaml")  # the error

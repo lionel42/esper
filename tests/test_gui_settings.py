@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from dataclasses import replace
 
 import pytest
 
@@ -146,3 +148,46 @@ def test_settings_dialog_chromatogram_info(app, manager):
     assert dialog.settings().chromatogram_info == {"port": False, "flatness": True}
     dialog._fill(Settings())  # restore defaults
     assert dialog.settings().chromatogram_info == {}
+
+
+def test_unreadable_settings_kept(tmp_path, caplog):
+    """Settings that cannot be read: the defaults, the file kept aside (not replaced by
+    the next save)."""
+    path = tmp_path / "settings.json"
+    path.write_text('{"libraries": [{"name": "no path"}]}')
+    manager = SettingsManager(path)
+    assert manager.settings == Settings()
+    kept = tmp_path / "settings.json.bad"
+    assert kept.read_text() == '{"libraries": [{"name": "no path"}]}'
+    manager.save()
+    assert Settings.from_json(path.read_text()) == Settings()
+    assert kept.is_file() and not (tmp_path / "settings.json.tmp").exists()
+
+
+def test_library_not_read_is_not_read_again(app, manager, monkeypatch):
+    """A library that cannot be read is tried once (not again after each ``loaded``),
+    and again once the libraries change."""
+    from esper.gui.library_loader import LibraryLoader
+    from esper.libraries import Library
+
+    manager.update(replace(manager.settings, libraries=[Library("broken", "/none")]))
+    tries = []
+
+    def load(name, progress=None):
+        tries.append(name)
+        raise OSError("stale file handle")
+
+    monkeypatch.setattr(manager.libraries, "load", load)
+    loader = LibraryLoader()
+    loaded = []
+    loader.loaded.connect(lambda: loaded.append(loader.ensure()))
+    assert not loader.ensure()
+    deadline = time.monotonic() + 5
+    while not loaded and time.monotonic() < deadline:
+        app.processEvents()
+    app.processEvents()
+    assert loaded == [True]  # nothing more to read: no new thread
+    assert tries == ["broken"] and loader.has_failed("broken")
+    manager.update(replace(manager.settings, libraries=[Library("other", "/none")]))
+    assert not loader.has_failed("broken")
+    loader.wait()

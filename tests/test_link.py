@@ -231,3 +231,15 @@ def test_links_go_to_the_running_esper(monkeypatch):
         app.processEvents()
     assert received == ["esper://open?run=a&cmp=1"]
     server.server.close()
+
+
+def test_link_socket_in_the_runtime_dir(tmp_path, monkeypatch):
+    """The socket in $XDG_RUNTIME_DIR (only the user can reach it), else a name in the
+    temporary directory."""
+    pytest.importorskip("PySide6")
+    from esper.gui import links
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert links.server_name().startswith(str(tmp_path) + os.sep)
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    assert os.sep not in links.server_name()

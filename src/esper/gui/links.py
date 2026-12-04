@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import getpass
+import os
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -19,8 +20,14 @@ TIMEOUT_MS = 2000
 
 
 def server_name() -> str:
-    """Name of the local socket of the user's esper (one per user)."""
-    return f"esper-links-{getpass.getuser()}"
+    """The local socket of the user's esper (one per user): in $XDG_RUNTIME_DIR, which
+    only the user can reach; without one, a name in the temporary directory (/tmp, where
+    another user could create it first)."""
+    name = f"esper-links-{getpass.getuser()}"
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isdir(runtime):
+        return os.path.join(runtime, name)
+    return name
 
 
 def find_measurement(selection: Selection, run: str) -> int:
@@ -106,11 +113,14 @@ class LinkServer(QObject):
         self._buffers: dict[QLocalSocket, bytes] = {}
 
     def listen(self) -> bool:
-        """Start receiving; False if not possible. Call it only when no esper answers
-        ``send_to_running``: a socket file left by a crashed esper is removed."""
+        """Start receiving; False if not possible (another esper receives them). A
+        socket file left by a crashed esper (no esper answers) is removed."""
         name = server_name()
         if self.server.listen(name):
             return True
+        # not the socket of an esper started meanwhile (it would then never receive)
+        if send_to_running(None):
+            return False
         QLocalServer.removeServer(name)
         return self.server.listen(name)
 

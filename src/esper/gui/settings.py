@@ -226,17 +226,30 @@ class SettingsManager(QObject):
         self._libraries: LibraryCollection | None = None
 
     def _load(self) -> Settings:
+        """The settings of the file; the defaults if it cannot be read, the file kept
+        as ``<name>.bad`` (the next save replaces it)."""
         if self.path.is_file():
             try:
                 return Settings.from_json(self.path.read_text())
             except Exception as e:
-                logger.error(f"Could not read the settings {self.path}: {e}")
+                bad = self.path.with_name(self.path.name + ".bad")
+                logger.error(
+                    f"Could not read the settings {self.path}: {e}; defaults used,"
+                    f" the file kept as {bad}"
+                )
+                try:
+                    self.path.replace(bad)
+                except OSError as e:
+                    logger.error(f"Could not keep the settings as {bad}: {e}")
         return Settings()
 
     def save(self) -> None:
+        """Write the settings (whole: a file written in part is never read)."""
+        tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(self.settings.to_json())
+            tmp.write_text(self.settings.to_json())
+            tmp.replace(self.path)
         except OSError as e:
             logger.error(f"Could not save the settings {self.path}: {e}")
 

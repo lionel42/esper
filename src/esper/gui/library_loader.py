@@ -19,6 +19,7 @@ class _LoadThread(QThread):
         super().__init__()
         self.collection = collection
         self.libraries = libraries
+        self.failed: list[str] = []  # read once the thread finished
 
     def run(self) -> None:
         for name in self.libraries:
@@ -31,6 +32,7 @@ class _LoadThread(QThread):
                 )
             except Exception:
                 logger.exception(f"Could not read library {name}")
+                self.failed.append(name)
 
 
 class LibraryLoader(QObject):
@@ -38,7 +40,8 @@ class LibraryLoader(QObject):
 
     Panels call ``ensure()``: True if the libraries are ready, otherwise the
     loading starts (if not running yet) and ``loaded`` is emitted at the end,
-    when they can redraw.
+    when they can redraw. A library that could not be read is not read again (each
+    ``loaded`` would start it again) until the libraries change in the settings.
     """
 
     progress = Signal(str, int, int)  # library, files done, files total
@@ -49,14 +52,29 @@ class LibraryLoader(QObject):
         super().__init__()
         self._thread: _LoadThread | None = None
         self._pending_all = False
+        # the libraries that could not be read, of that collection
+        self._failed: set[str] = set()
+        self._failed_in: LibraryCollection | None = None
 
     @property
     def libraries(self) -> LibraryCollection:
         return settings_manager().libraries
 
+    def has_failed(self, library: str) -> bool:
+        """Whether the library could not be read (see the log)."""
+        return self._failed_in is self.libraries and library in self._failed
+
+    def _missing(self, all_libraries: bool) -> list[str]:
+        """The libraries not read yet, without those that could not be read."""
+        libraries = self.libraries
+        if libraries is not self._failed_in:  # changed in the settings: tried again
+            self._failed_in, self._failed = libraries, set()
+        return [n for n in libraries.missing(all_libraries) if n not in self._failed]
+
     def ensure(self, all_libraries: bool = False) -> bool:
-        """Are the enabled (or all) libraries read? If not, start reading them."""
-        missing = self.libraries.missing(all_libraries)
+        """Are the enabled (or all) libraries read (or could not be)? If not, start
+        reading them."""
+        missing = self._missing(all_libraries)
         if not missing:
             return True
         if self._thread is not None:
@@ -71,11 +89,13 @@ class LibraryLoader(QObject):
         return False
 
     def _on_finished(self) -> None:
+        if self._thread.collection is self._failed_in:
+            self._failed.update(self._thread.failed)
         self._thread.deleteLater()
         self._thread = None
         pending_all, self._pending_all = self._pending_all, False
         # Libraries changed in the settings meanwhile, or more were asked for
-        if self.libraries.missing(pending_all):
+        if self._missing(pending_all):
             self.ensure(pending_all)
         if self._thread is None:
             self.busy.emit(False)
