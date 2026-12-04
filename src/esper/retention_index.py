@@ -1,25 +1,30 @@
 """Retention indices: the references of a data directory and the RI of the compounds of a run.
 
 The references (table ``ri_reference``, ``esper ri-refs``) are compounds of known RI that
-elute in every run: Kr, Xe, the n-alkanes, ... Each one is a target (its ``rt_ref_s`` in
-the reference run gives the RIs of the targets: ``target_ris``); ``names``: the other
-candidate names that are it (library spectra: ``C4H10-Butane`` for n-butane; the aliases
-of the target count too). The references of the same names (Xe-A and Xe-B: the two peaks
-of Xe; mp- and o-xylene) have an ``occurrence``.
+elute in every run: Kr, Xe, the n-alkanes, ... Each one is a target: its ``rt_ref_s`` in
+the reference run places it on the rt -> RI scale of the reference run
+(``reference_scale``), which gives the RIs of the targets (``target_ris``); ``names``: the
+other candidate names that are it (library spectra: ``C4H10-Butane`` for n-butane; the
+aliases of the target count too). References of the same names (Xe-A and Xe-B: the two
+peaks of Xe; mp- and o-xylene) are told apart by their rt in the reference run
+(``occurrence``: their order, informative).
 
-In a run (``find_references``, as the legacy ``calculate_retention_index``): the
-references by increasing RI, each the compound after the previous one whose best
-candidate is one of its names with a score above ``RetentionIndexConfig.min_score``: the
-first such compound for a reference with an occurrence, else the largest. The RI of the
-compounds is then interpolated in rt between the references found, extrapolated beyond
-the first and last (``rt_to_ri``; the legacy clamped).
+In a run (``find_references``): each reference, by increasing rt in the reference run, is
+the largest compound after the previous one found whose best candidate is one of its
+names with a score above ``RetentionIndexConfig.min_score``, within
+``RetentionIndexConfig.max_rt_shift_s`` of its rt in the reference run. The rts of the run
+are then aligned on those of the reference run by the references found (the shift
+interpolated between them, that of the first and last beyond), and the RI of a compound
+is that of its aligned rt on the scale of the reference run (``RunRetentionIndex``). A
+reference not found leaves the scale as it is: only the alignment has one point less (the
+legacy interpolated the RI between the references found, so the first peak of Xe, small
+and mostly not found, bent the RI of everything between Kr and ethane).
 """
 
 from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,7 +38,8 @@ logger = logging.getLogger(__name__)
 REFERENCE_COLUMNS = ["name", "ri", "names", "occurrence", "enabled", "note"]
 # Separator of ri_reference.names
 SEPARATOR = ";"
-FOUND_COLUMNS = ["name", "compound_idx", "rt_s", "score", "ri"]
+# rt_ref_s: the rt of the reference in the reference run
+FOUND_COLUMNS = ["name", "compound_idx", "rt_s", "score", "ri", "rt_ref_s"]
 
 # The legacy reference list (rt_refs_v2.csv: compound, ri) has no names: those of its
 # hard-coded aliases (halosearch rt_index_finder.aliases) and double calibrants
@@ -72,6 +78,8 @@ class RetentionIndexConfig:
     #: spectral score of the best candidate of a compound to make it a reference
     #: (legacy 0.95)
     min_score: float = 0.95
+    #: s: a reference is looked for within this of its rt in the reference run
+    max_rt_shift_s: float = 30.0
 
 
 # --- the references ---------------------------------------------------------------------
@@ -161,21 +169,51 @@ def store_references(con: sqlite3.Connection, refs: pd.DataFrame) -> None:
         update_target_ris(con, commit=False)
 
 
+def reference_rts(refs: pd.DataFrame, rt_ref: pd.Series) -> pd.Series:
+    """The rt of each reference in the reference run (``rt_ref``: rt_ref_s by target
+    name), aligned with ``refs``; NaN: not a target, no rt (NaN, 0)."""
+    rt = pd.to_numeric(rt_ref, errors="coerce")
+    rt = rt.where(rt > 0)
+    return refs["name"].map(rt).astype(float)
+
+
+def reference_scale(refs: pd.DataFrame, rt_ref: pd.Series) -> pd.DataFrame:
+    """The rt -> RI scale of the reference run: ``rt_ref_s`` and ``ri`` of the enabled
+    references that are targets with an rt there (``reference_rts``), by increasing rt."""
+    rt = reference_rts(refs, rt_ref)
+    used = (refs["enabled"] == 1) & rt.notna()
+    return (
+        pd.DataFrame({"rt_ref_s": rt[used].to_numpy(), "ri": refs.loc[used, "ri"]})
+        .astype(float)
+        .sort_values("rt_ref_s", kind="stable", ignore_index=True)
+    )
+
+
 def target_ris(rt_ref: pd.Series, refs: pd.DataFrame) -> pd.Series:
     """The RI of each target from its rt in the reference run (``rt_ref``: rt_ref_s by
-    target name; NaN, 0: unknown), between the enabled references that are targets with
-    an rt (extrapolated beyond), rounded to 0.01; NaN without two of them."""
+    target name; NaN, 0: unknown) on the scale of the reference run
+    (``reference_scale``, extrapolated beyond), rounded to 0.01; NaN without two
+    references in it."""
     rt = rt_ref.where(rt_ref > 0)
-    used = refs[(refs["enabled"] == 1) & refs["name"].isin(rt.dropna().index)]
-    anchors = pd.DataFrame(
-        {"rt": rt.loc[used["name"]].to_numpy(), "ri": used["ri"].to_numpy()}
-    ).sort_values("rt")
-    if len(anchors) < 2:
+    scale = reference_scale(refs, rt_ref)
+    if len(scale) < 2:
         return pd.Series(np.nan, index=rt_ref.index)
     from esper.targets import interp_extrapolate
 
-    ri = interp_extrapolate(rt, anchors["rt"], anchors["ri"])
+    ri = interp_extrapolate(rt, scale["rt_ref_s"], scale["ri"])
     return pd.Series(ri, index=rt_ref.index).where(rt.notna()).round(2)
+
+
+def read_scale(con: sqlite3.Connection) -> pd.DataFrame:
+    """The scale of the reference run of the database (``reference_scale``): its enabled
+    references and the rt_ref_s of the targets."""
+    refs = read_references(con)
+    if refs.empty or not db.table_columns(con, "target"):
+        return pd.DataFrame(columns=["rt_ref_s", "ri"], dtype=float)
+    rt_ref = pd.read_sql("SELECT name, rt_ref_s FROM target", con, index_col="name")[
+        "rt_ref_s"
+    ]
+    return reference_scale(refs, rt_ref)
 
 
 def update_target_ris(con: sqlite3.Connection, commit: bool = True) -> int:
@@ -214,6 +252,17 @@ def reference_names(refs: pd.DataFrame, targets=None) -> dict[str, set[str]]:
     return out
 
 
+def _reference_rts_of(refs: pd.DataFrame, targets) -> pd.Series:
+    """The rt of the references in the reference run: their column ``rt_ref_s`` if
+    given, else that of their targets (None: none)."""
+    if "rt_ref_s" in refs.columns:
+        return pd.to_numeric(refs["rt_ref_s"], errors="coerce").astype(float)
+    table = targets.table if targets is not None else None
+    if table is None or "rt_ref_s" not in table:
+        return pd.Series(np.nan, index=refs.index)
+    return reference_rts(refs, table["rt_ref_s"])
+
+
 def find_references(
     compounds: pd.DataFrame,
     best: pd.DataFrame,
@@ -226,58 +275,134 @@ def find_references(
     :param compounds: indexed by compound_idx, with ``rt_mean_s`` and ``prominence_sum``.
     :param best: the best candidate of the compounds: ``name`` and ``score``, indexed by
         compound_idx (target search: the target found, score 1).
-    :param refs: the enabled references (``read_references``).
+    :param refs: the enabled references (``read_references``); their rt in the
+        reference run: their column ``rt_ref_s``, else that of their targets (a
+        reference without one is not looked for).
     :return: ``FOUND_COLUMNS``, by increasing rt.
     """
     config = config or RetentionIndexConfig()
     names = reference_names(refs, targets)
+    refs = refs.assign(rt_ref_s=_reference_rts_of(refs, targets).to_numpy())
     best = best[best["score"] > config.min_score].join(
         compounds[["rt_mean_s", "prominence_sum"]], how="inner"
     )
     rows = []
     previous = -np.inf
-    for ref in refs.sort_values("ri", kind="stable").itertuples():
+    ordered = refs.dropna(subset=["rt_ref_s"]).sort_values("rt_ref_s", kind="stable")
+    for ref in ordered.itertuples():
         candidates = best[
-            best["name"].isin(names[ref.name]) & (best["rt_mean_s"] > previous)
+            best["name"].isin(names[ref.name])
+            & (best["rt_mean_s"] > previous)
+            & ((best["rt_mean_s"] - ref.rt_ref_s).abs() <= config.max_rt_shift_s)
         ]
         if candidates.empty:
             continue
-        if pd.notna(ref.occurrence):
-            idx = candidates["rt_mean_s"].idxmin()
-        else:
-            idx = candidates["prominence_sum"].idxmax()
+        idx = candidates["prominence_sum"].idxmax()
         rt = float(candidates.at[idx, "rt_mean_s"])
         rows.append(
-            (ref.name, int(idx), rt, float(candidates.at[idx, "score"]), ref.ri)
+            (
+                ref.name,
+                int(idx),
+                rt,
+                float(candidates.at[idx, "score"]),
+                ref.ri,
+                ref.rt_ref_s,
+            )
         )
         previous = rt
     return pd.DataFrame(rows, columns=FOUND_COLUMNS)
 
 
-def rt_to_ri(found: pd.DataFrame) -> Callable[[float | np.ndarray], np.ndarray] | None:
-    """The rt -> RI function of a run from its references found (``FOUND_COLUMNS``):
-    interpolated, extrapolated beyond the first and last; None without two of them."""
-    if len(found) < 2:
-        return None
-    from esper.targets import interp_extrapolate
+def _shifted(x, xp: np.ndarray, fp: np.ndarray) -> np.ndarray:
+    """Linear interpolation through (xp, fp), increasing; beyond the first and last
+    points shifted as them (slope 1); one point: a constant shift."""
+    x = np.asarray(x, dtype=float)
+    y = np.interp(x, xp, fp)
+    y = np.where(x < xp[0], x + (fp[0] - xp[0]), y)
+    return np.where(x > xp[-1], x + (fp[-1] - xp[-1]), y)
 
-    anchors = found.sort_values("rt_s")
-    rt, ri = anchors["rt_s"].to_numpy(dtype=float), anchors["ri"].to_numpy(dtype=float)
-    return lambda x: interp_extrapolate(x, rt, ri)
+
+@dataclass(frozen=True)
+class RunRetentionIndex:
+    """The rt -> RI of a run (see the module): its rts aligned on those of the
+    reference run by its references found (``run_rt`` -> ``ref_rt``, both increasing;
+    shifted as the first and last beyond them), then the scale of the reference run
+    (``scale_rt`` -> ``scale_ri``, extrapolated beyond its first and last references,
+    as ``target_ris``). Called: ``ri``."""
+
+    run_rt: np.ndarray
+    ref_rt: np.ndarray
+    scale_rt: np.ndarray
+    scale_ri: np.ndarray
+
+    def ri(self, rt) -> np.ndarray:
+        """The RI of rts of the run."""
+        from esper.targets import interp_extrapolate
+
+        aligned = _shifted(rt, self.run_rt, self.ref_rt)
+        return interp_extrapolate(aligned, self.scale_rt, self.scale_ri)
+
+    def rt(self, ri) -> np.ndarray:
+        """The rts of the run of RIs (the inverse of ``ri``)."""
+        from esper.targets import interp_extrapolate
+
+        ref = interp_extrapolate(ri, self.scale_ri, self.scale_rt)
+        return _shifted(ref, self.ref_rt, self.run_rt)
+
+    def __call__(self, rt) -> np.ndarray:
+        return self.ri(rt)
+
+
+def rt_to_ri(found: pd.DataFrame, scale: pd.DataFrame) -> RunRetentionIndex | None:
+    """The rt -> RI of a run from its references found (``FOUND_COLUMNS``) and the
+    scale of the reference run (``reference_scale``); None without two references found
+    with an rt in the reference run, or two references in the scale. The references
+    found out of order in the reference run are left out."""
+    if len(scale) < 2:
+        return None
+    anchors = found.dropna(subset=["rt_s", "rt_ref_s"]).sort_values("rt_s")
+    increasing = anchors["rt_ref_s"] > anchors["rt_ref_s"].cummax().shift(
+        fill_value=-np.inf
+    )
+    anchors = anchors[increasing]
+    if len(anchors) < 2:
+        return None
+    return RunRetentionIndex(
+        anchors["rt_s"].to_numpy(dtype=float),
+        anchors["rt_ref_s"].to_numpy(dtype=float),
+        scale["rt_ref_s"].to_numpy(dtype=float),
+        scale["ri"].to_numpy(dtype=float),
+    )
 
 
 def run_references(con: sqlite3.Connection, measurement_id: int) -> pd.DataFrame:
     """The references found in a run (``measurement_ri_reference``) with their current RI
-    (``FOUND_COLUMNS``; those no longer references left out)."""
+    and rt in the reference run (``FOUND_COLUMNS``; those no longer references left
+    out)."""
     if not db.table_columns(con, "measurement_ri_reference"):
         return pd.DataFrame(columns=FOUND_COLUMNS)
-    return pd.read_sql(
-        "SELECT m.name, m.compound_idx, m.rt_s, m.score, r.ri"
-        " FROM measurement_ri_reference m JOIN ri_reference r USING (name)"
+    rt_ref = (
+        "CASE WHEN t.rt_ref_s > 0 THEN t.rt_ref_s END"
+        if db.table_columns(con, "target")
+        else "NULL"
+    )
+    target = " LEFT JOIN target t USING (name)" if rt_ref != "NULL" else ""
+    found = pd.read_sql(
+        f"SELECT m.name, m.compound_idx, m.rt_s, m.score, r.ri, {rt_ref} AS rt_ref_s"
+        f" FROM measurement_ri_reference m JOIN ri_reference r USING (name){target}"
         " WHERE m.measurement_id = ? ORDER BY m.rt_s",
         con,
         params=(int(measurement_id),),
     )
+    found["rt_ref_s"] = pd.to_numeric(found["rt_ref_s"]).astype(float)
+    return found
+
+
+def run_retention_index(
+    con: sqlite3.Connection, measurement_id: int
+) -> RunRetentionIndex | None:
+    """The rt -> RI of a run from its references found as stored (``rt_to_ri``)."""
+    return rt_to_ri(run_references(con, measurement_id), read_scale(con))
 
 
 def store_run_references(
@@ -297,7 +422,7 @@ def update_compound_ris(con: sqlite3.Connection, measurement_id: int) -> bool:
     """The RI of the compounds of a run from its references (e.g. after the fit moved
     them); False (left as they are) without two references. In the caller's
     transaction."""
-    ri_of = rt_to_ri(run_references(con, measurement_id))
+    ri_of = run_retention_index(con, measurement_id)
     if ri_of is None:
         return False
     compounds = pd.read_sql(
@@ -324,13 +449,18 @@ __all__ = [
     "FOUND_COLUMNS",
     "REFERENCE_COLUMNS",
     "RetentionIndexConfig",
+    "RunRetentionIndex",
     "default_references",
     "find_references",
     "read_reference_csv",
     "read_references",
+    "read_scale",
     "reference_names",
+    "reference_rts",
+    "reference_scale",
     "rt_to_ri",
     "run_references",
+    "run_retention_index",
     "store_references",
     "store_run_references",
     "target_ris",

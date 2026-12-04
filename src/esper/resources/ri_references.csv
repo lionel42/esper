@@ -4,8 +4,9 @@
 # occurrences (halosearch alpinac/mode_extraction/rt_index_finder.py).
 # name: a target (its rt in the reference run gives the RIs of the targets)
 # names: other candidate names that are this reference, separated by ';'
-# occurrence: references of the same names (the two peaks of Xe, the xylenes): the first
-#   compound after the previous reference; empty: the largest compound after it
+# occurrence: references of the same names (the two peaks of Xe, the xylenes): their order,
+#   informative: a reference is the largest compound of its names near its rt in the
+#   reference run (the rt_ref_s of its target)
 # RI: modified Kovats; after octane they are guessed. Mr_Bolt (10, 110) left out.
 name,ri,names,occurrence,enabled,note
 Kr,25,Kr+2only,,1,

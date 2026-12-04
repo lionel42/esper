@@ -392,9 +392,9 @@ CREATE TABLE IF NOT EXISTS ri_reference (
                                                 -- ('butane; C4H10-Butane'); also the
                                                 -- aliases of the target
     occurrence          INTEGER,                -- several references of the same names
-                                                -- (Xe-A 1, Xe-B 2): the first compound
-                                                -- after the previous reference; NULL: the
-                                                -- largest
+                                                -- (Xe-A 1, Xe-B 2): their order,
+                                                -- informative (told apart by their
+                                                -- rt_ref_s)
     enabled             INTEGER NOT NULL DEFAULT 1,
     note                TEXT
 );

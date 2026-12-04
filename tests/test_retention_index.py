@@ -15,6 +15,7 @@ from esper.retention_index import (
     find_references,
     read_reference_csv,
     read_references,
+    reference_scale,
     rt_to_ri,
     store_references,
     target_ris,
@@ -97,30 +98,69 @@ def _run():
     return compounds, best
 
 
+def _scale():
+    return reference_scale(REFS, _targets().table["rt_ref_s"])
+
+
 def test_find_references():
     compounds, best = _run()
     found = find_references(compounds, best, _enabled(REFS), _targets())
-    # Xe-A / Xe-B: the first Xe after the previous reference; n-butane: the largest
+    # each one near its rt in the reference run (Kr 100, Xe-A 120, Xe-B 300, n-butane
+    # 500 s); n-butane: the largest
     assert found[["name", "compound_idx"]].values.tolist() == [
         ["Kr", 0],
         ["Xe-A", 1],
         ["Xe-B", 2],
         ["n-butane", 4],
     ]
-    # a score not above the minimum: not a reference (Xe-B at 110 s: Xe-A is the next Xe,
-    # no Xe-B after it; the small butane is the only one left)
+    assert found["rt_ref_s"].tolist() == [100.0, 120.0, 300.0, 500.0]
+    # a score not above the minimum: not a reference (the small butane is the only one
+    # left)
     strict = find_references(
-        compounds, best, _enabled(REFS), None, RetentionIndexConfig(min_score=0.97)
+        compounds,
+        best,
+        _enabled(REFS),
+        _targets(),
+        RetentionIndexConfig(min_score=0.97),
     )
     assert strict[["name", "compound_idx"]].values.tolist() == [
         ["Kr", 0],
-        ["Xe-A", 2],
+        ["Xe-B", 2],
         ["n-butane", 3],
     ]
-    ri = rt_to_ri(found)
-    assert ri(np.array([110.0, 700.0])).tolist() == pytest.approx(
-        [75.0, 400 + 205 * 225 / 205]
+    # too far from its rt in the reference run: not a reference
+    near = find_references(
+        compounds,
+        best,
+        _enabled(REFS),
+        _targets(),
+        RetentionIndexConfig(max_rt_shift_s=8),
     )
+    assert near["name"].tolist() == ["n-butane"]
+    # no rt in the reference run (no targets): no reference
+    assert find_references(compounds, best, _enabled(REFS)).empty
+    # the rts aligned on the reference run (shifted by 10 s up to Xe-B, 5 s after
+    # n-butane), then its scale: (300, 175) - (500, 400) extrapolated
+    ri = rt_to_ri(found, _scale())
+    assert ri(np.array([110.0, 700.0])).tolist() == pytest.approx(
+        [75.0, 400 + 205 * 225 / 200]
+    )
+    assert ri.rt(ri(np.array([50.0, 200.0, 700.0]))) == pytest.approx([50, 200, 700])
+    assert rt_to_ri(found.iloc[:1], _scale()) is None  # one reference found
+
+
+def test_a_reference_not_found_leaves_the_scale():
+    """Only the second (main) peak of Xe: it is Xe-B, not Xe-A (the first Xe after Kr),
+    and the compounds between Kr and Xe-B keep the RIs of the reference run (the first
+    peak of Xe is still at RI 75)."""
+    compounds, best = _run()
+    best = best.drop(index=1)
+    found = find_references(compounds, best, _enabled(REFS), _targets())
+    assert found["name"].tolist() == ["Kr", "Xe-B", "n-butane"]
+    ri = rt_to_ri(found, _scale())
+    # shifted by 10 s from Kr to Xe-B: the first peak of Xe at 110 s has RI 75 (the
+    # legacy: 25 + 150 x 20 / 200 = 40)
+    assert ri(np.array([90.0, 110.0, 290.0])).tolist() == pytest.approx([25, 75, 175])
 
 
 def _enabled(refs: pd.DataFrame) -> pd.DataFrame:
@@ -158,9 +198,9 @@ def test_retention_indices_of_the_suspects():
     ]
     assert out.loc[[0, 1, 2, 4], "is_ref_ri"].tolist() == [1] * 4
     assert out.loc[[0, 1, 2, 4], "valid_candidate"].tolist() == [1] * 4
-    # CFC-11 (R11) at 590 s: RI 504.27, its target 512.5 (rt 600 s): combined 0.96 x 0.918
-    # = 0.881, benzene without RI 0.97 x 0.9 = 0.873
-    assert out.at[5, "retention_index"] == pytest.approx(504.27)
+    # CFC-11 (R11) at 590 s (595 s in the reference run): RI 506.88, its target 512.5
+    # (rt 600 s): combined 0.96 x 0.944 = 0.906, benzene without RI 0.97 x 0.9 = 0.873
+    assert out.at[5, "retention_index"] == pytest.approx(506.88)
     assert out.at[5, "compound_name"] == "R11"
     best5 = candidates[(candidates["compound_idx"] == 5) & (candidates["is_best"] == 1)]
     assert best5["candidate_name"].tolist() == ["R11"]

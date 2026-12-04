@@ -294,7 +294,9 @@ def retention_indices(
     ``RI_CALIBRANTS``, ``BEST_CANDIDATE_RI``, ``VALIDATION``).
 
     The best candidate of a compound gives its references (its spectral best, score
-    > ``ri_config.min_score``; target search: its target); a reference is named as such
+    > ``ri_config.min_score``, near the rt of the reference in the reference run; target
+    search: its target); the RI of the compounds is that of their rt aligned on the
+    reference run (``esper.retention_index.RunRetentionIndex``); a reference is named as such
     (e.g. Xe-A), identified, ``is_ref_ri``. The RI of a candidate is the one of its
     target (aliases resolved; NaN if none or without rt); the best candidate is then the
     one of the best combined score (``esper.libraries.combined_score``, ties: the
@@ -307,7 +309,7 @@ def retention_indices(
         (``esper.retention_index.FOUND_COLUMNS``).
     """
     from esper.libraries import combined_score
-    from esper.retention_index import find_references, rt_to_ri
+    from esper.retention_index import find_references, reference_scale, rt_to_ri
 
     suspect = suspect or SuspectScreeningConfig()
     compounds = compounds.copy()
@@ -318,7 +320,12 @@ def retention_indices(
         named = compounds["compound_name"].dropna()
         best = pd.DataFrame({"name": named, "score": 1.0})
     found = find_references(compounds, best, references, targets, ri_config)
-    ri_of = rt_to_ri(found)
+    rt_ref = (
+        targets.table["rt_ref_s"]
+        if targets is not None and "rt_ref_s" in targets.table
+        else pd.Series(dtype=float)
+    )
+    ri_of = rt_to_ri(found, reference_scale(references, rt_ref))
     if ri_of is None:
         logger.warning(
             f"{len(found)} retention index reference(s) found: the compounds have no"

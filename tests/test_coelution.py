@@ -18,6 +18,7 @@ from esper.fitting import (
     read_coelutions,
     split_compound,
     split_shared_ions,
+    store_coelutions,
 )
 from esper.libraries import Library, LibraryCollection, Processing, Spectrum
 from esper.processing.coelution import (
@@ -407,3 +408,43 @@ def test_fit_splits_the_shared_ions_again(stored):
     assert of_39["fit_shape_height"].tolist() == pytest.approx(
         [1000.0, 2000.0], rel=0.05
     )
+
+
+def test_give_peaks_of_a_stored_run(stored):
+    """Peaks given for good (fragments of identified neighbours): the compound left
+    without a peak is deleted, the one that takes them gets its summaries again, the
+    shared ions of a pair stored already are added to its co-elution."""
+    from esper.fitting import give_peaks
+
+    _, con = stored
+    with con:
+        db.insert(
+            con,
+            "compound",
+            pd.DataFrame(
+                {
+                    "measurement_id": 1,
+                    "compound_idx": [1, 2],
+                    "rt_mean_s": [100.3, 103.0],
+                    "valid_candidate": [0, 1],
+                }
+            ),
+        )
+        con.execute("UPDATE peak SET compound_idx = 1 WHERE peak_idx = 1")
+    give_peaks(con, 1, {}, [])  # nothing
+    stored_pair = Coelution(0, "nist_X", "nist_Y", 0, 0, 0, 0, 0, {94: 0.5}, 2)
+    with con:
+        store_coelutions(con, 1, [stored_pair])
+    new = Coelution(0, "nist_X", "nist_Y", 0, 0, 0, 0, 0, {41: 0.7}, 2)
+    give_peaks(con, 1, {1: 0}, [new])
+    compounds = con.execute(
+        "SELECT compound_idx, n_peaks FROM compound ORDER BY 1"
+    ).fetchall()
+    assert compounds == [(0, 3), (2, None)]
+    assert con.execute(
+        "SELECT compound_idx FROM peak WHERE peak_idx = 1"
+    ).fetchone() == (0,)
+    (pair,) = read_coelutions(con, 1)
+    assert pair.shared == pytest.approx({94: 0.5, 41: 0.7})
+    counts = con.execute("SELECT n_compounds FROM measurement").fetchone()
+    assert counts == (2,)

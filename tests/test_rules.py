@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from esper import db
 from esper.libraries import Library, LibraryCollection, Processing, Spectrum
 from esper.processing.config import processing_config
-from esper.processing.rules import drop_unfitted_single_peaks, merge, noise_merges
+from esper.processing.rules import (
+    drop_unfitted_single_peaks,
+    give,
+    merge,
+    neighbour_fragments,
+    noise_merges,
+)
 
 
 class _Libraries(LibraryCollection):
@@ -140,3 +147,108 @@ def test_drop_unfitted_single_peaks(tmp_path):
     counts = con.execute("SELECT n_peaks, n_compounds FROM measurement").fetchone()
     assert counts == (5, 4)
     con.close()
+
+
+# --- fragments of identified neighbours ------------------------------------------------
+
+
+class _Spectra:
+    """A ``coelution.SpectrumMatrix`` of two isomers sharing 43 and 57: X (its full
+    spectrum, and X-only of its own ion 70) and Y (its own ion 85)."""
+
+    def __init__(self):
+        self.keys = [("nist_ei", "X"), ("nist_ei", "X-only"), ("nist_ei", "Y")]
+        self.main = np.array(["X", "X", "Y"], dtype=object)
+        self.n_masses = 121
+        self.matrix = np.zeros((3, self.n_masses))
+        self.matrix[0, [43, 57, 70]] = [1.0, 0.5, 0.4]
+        self.matrix[1, 70] = 1.0
+        self.matrix[2, [43, 57, 85]] = [1.0, 0.8, 0.4]
+        self.processing = Processing()
+
+    def spectrum_ref(self, k):
+        return f"nist_{self.keys[k][1]}"
+
+
+class _Targets:
+    def main_name(self, name):
+        return {"X-only": "X"}.get(name, name) if isinstance(name, str) else None
+
+
+def _neighbours():
+    """X at 100 s (0, identified by X-only on its 70) and Y at 103 s (1, its 85), both of
+    width 2 s; pieces: a 43 at X (2), a 57 between them (3), a 43 at Y (4), a 120 that
+    neither has (5) and a 57 far larger than both expect (6)."""
+    peaks = pd.DataFrame(
+        {
+            "compound_idx": [0, 1, 2, 3, 4, 5, 6],
+            "mass": [70, 85, 43, 57, 43, 120, 57],
+            "height": [400.0, 400.0, 900.0, 250.0, 900.0, 100.0, 5000.0],
+            "rt_s": [100.0, 103.0, 100.2, 101.5, 102.9, 101.0, 101.4],
+            "start_s": [99.0, 102.0, 99.2, 100.5, 101.9, 100.0, 100.4],
+            "stop_s": [101.0, 104.0, 101.2, 102.5, 103.9, 102.0, 102.4],
+            "prominence": [400.0, 400.0, 900.0, 250.0, 900.0, 100.0, 5000.0],
+            "is_max_of_cmp": 1,
+        },
+        index=pd.RangeIndex(10, 17),
+    )
+    compounds = pd.DataFrame(
+        {
+            "rt_mean_s": peaks["rt_s"].to_numpy(),
+            "start_mean_s": peaks["start_s"].to_numpy(),
+            "stop_mean_s": peaks["stop_s"].to_numpy(),
+            "n_peaks": 1,
+            "prominence_sum": peaks["prominence"].to_numpy(),
+            "main_ion_mass": peaks["mass"].to_numpy(),
+            "valid_candidate": [1, 1, 0, 0, 0, 0, 0],
+            "compound_name": ["X-only", "Y", None, None, None, None, None],
+        },
+        index=pd.Index(range(7), name="compound_idx"),
+    )
+    return peaks, compounds
+
+
+def test_neighbour_fragments():
+    """The pieces go to the neighbour by the full spectrum of its target (not X-only) and
+    the rt distance; the 57 between both is shared (the larger part to Y, the main of the
+    co-elution); the 120 (explained by none) and the too large 57 stay."""
+    peaks, compounds = _neighbours()
+    moves, coelutions = neighbour_fragments(peaks, compounds, _Spectra(), _Targets())
+    assert moves == {12: 0, 13: 1, 14: 1}
+    (c,) = coelutions
+    assert (c.compound_idx, c.partner_idx) == (1, 0)
+    assert (c.main_ref, c.partner_ref) == ("nist_Y", "nist_X")
+    assert list(c.shared) == [57] and 0.5 < c.shared[57] < 0.8
+    # given: the pieces' compounds are dropped, the neighbours get their summaries again
+    given, kept = give(peaks, compounds, moves)
+    assert kept.index.tolist() == [0, 1, 5, 6]
+    assert kept.loc[[0, 1], "n_peaks"].tolist() == [2, 3]
+    assert kept.at[0, "rt_mean_s"] == pytest.approx(100.1)
+
+
+def test_neighbour_fragments_refused_and_one_peak_per_mass():
+    """A neighbour that refuses (not identified again as its target) takes nothing: the
+    57 goes whole to the other; the 43 at Y is too far from X for it. A neighbour that
+    has a peak of a mass takes no other."""
+    peaks, compounds = _neighbours()
+    moves, coelutions = neighbour_fragments(
+        peaks, compounds, _Spectra(), _Targets(), refused={1}
+    )
+    assert moves == {12: 0, 13: 0} and coelutions == []
+    peaks.loc[10, "mass"] = 43  # X has a 43 of its own
+    moves, _ = neighbour_fragments(peaks, compounds, _Spectra(), _Targets())
+    assert 12 not in moves
+
+
+def test_neighbour_fragments_keep_the_pairs_stored():
+    """With a co-elution stored, its pair gets the new shared ions under its main."""
+    from esper.processing.coelution import Coelution
+
+    peaks, compounds = _neighbours()
+    stored = Coelution(0, "nist_X", "nist_Y", 0, 0, 0, 0, 0, {29: 0.5}, 1)
+    _, coelutions = neighbour_fragments(
+        peaks, compounds, _Spectra(), _Targets(), coelutions=[stored]
+    )
+    (c,) = coelutions
+    assert (c.compound_idx, c.partner_idx) == (0, 1)
+    assert 0.2 < c.shared[57] < 0.5  # the fraction of X, the main

@@ -22,6 +22,14 @@ from esper.target_index import TargetIndex
 
 logger = logging.getLogger(__name__)
 
+# Columns of the compounds that their identification sets (the others: their summaries)
+IDENTIFICATION_COLUMNS = (
+    "compound_name",
+    "valid_candidate",
+    "is_ref_ri",
+    "retention_index",
+)
+
 
 class Identified(NamedTuple):
     """The result of the identification step alone (``Processor.identify_stored``)."""
@@ -34,6 +42,8 @@ class Identified(NamedTuple):
     dropped: int
     #: compounds split in two (co-elution)
     split: int = 0
+    #: peaks given to identified neighbours (fragments of identified neighbours)
+    given: int = 0
 
 
 def to_process(
@@ -365,6 +375,8 @@ class Processor:
         used, as ``retention_indices``, from the fitted rts), then the rules
         (``processing: rules:``): the noise merge (``esper.fitting.merge_compounds``, for
         good: only the peaks step splits them again; then identified again), the
+        fragments of identified neighbours (``esper.fitting.give_peaks``, for good as
+        well; then identified again; their shared ions are split by the next fit), the
         co-elutions (``processing: coelution:``, ``esper.fitting.split_compound``: for good
         as well; then identified again) and, if fitted, the unfitted one-peak compounds
         deleted. The peaks, the fit and the
@@ -375,6 +387,7 @@ class Processor:
         """
         from esper.fitting import (
             extraction,
+            give_peaks,
             merge_compounds,
             read_coelutions,
             split_compound,
@@ -403,6 +416,20 @@ class Processor:
             merge_compounds(self.con, mid, [main, *others])
         if merges:
             peaks, compounds, candidates, found = identified()
+        stored = read_coelutions(self.con, mid)
+        as_found = [c for c in compounds.columns if c not in IDENTIFICATION_COLUMNS]
+
+        def screen(peaks, given, coelutions):
+            given = given[as_found].assign(
+                compound_name=None, valid_candidate=0, is_ref_ri=0, retention_index=None
+            )
+            return self._screen(peaks, given, stored + coelutions)
+
+        given = self._neighbour_fragments(peaks, compounds, as_found, screen, stored)
+        if given is not None:
+            moves, shared = given[4:]
+            give_peaks(self.con, mid, moves, shared)
+            peaks, compounds, candidates, found = identified()
         split = 0
         for coelution in self._coelutions(peaks, compounds, candidates):
             split += split_compound(self.con, mid, coelution, self.data_dir) is not None
@@ -413,7 +440,10 @@ class Processor:
         dropped = 0
         if self.config.rules.drop_unfitted_single_peaks:
             dropped = drop_unfitted_single_peaks(self.con, mid)
-        return Identified(found, sum(map(len, merges.values())), dropped, split)
+        n_given = 0 if given is None else len(given[4])
+        return Identified(
+            found, sum(map(len, merges.values())), dropped, split, n_given
+        )
 
     def _screen(self, peaks: pd.DataFrame, compounds: pd.DataFrame, coelutions=()):
         """(compounds, candidates, references found or None) of suspect screening and
@@ -439,6 +469,65 @@ class Processor:
                 self.config.suspect,
             )
         return compounds, candidates, found
+
+    def _neighbour_fragments(
+        self,
+        peaks: pd.DataFrame,
+        compounds: pd.DataFrame,
+        as_found: list[str],
+        screen,
+        coelutions=(),
+    ) -> tuple | None:
+        """The fragments of identified neighbours of a run
+        (``esper.processing.rules.neighbour_fragments``) given, as long as each compound
+        that takes some is identified again as the same target: one that is not takes
+        nothing, and the rule is done again without it. None without suspect screening,
+        if the rule is off or nothing is given.
+
+        ``compounds``: identified (``compound_name``, ``valid_candidate``), with their
+        summaries (``as_found``: those columns); ``screen(peaks, compounds, coelutions)``:
+        the identification of the peaks given, ``(compounds, candidates, found)``;
+        ``coelutions``: those of the run already. Returns ``(peaks, compounds,
+        candidates, found, moves, coelutions)``: the peaks given and their
+        identification, the moves (index of ``peaks`` -> compound_idx) and the
+        co-elutions of the ions shared by two neighbours.
+        """
+        from esper.processing.rules import give, neighbour_fragments
+
+        config = self.config.rules
+        if self.method == TARGET or not config.neighbour_fragments:
+            return None
+        target = compounds["compound_name"].map(self.targets.main_name)
+        refused: set[int] = set()
+        while True:
+            moves, shared = neighbour_fragments(
+                peaks,
+                compounds,
+                self.spectra,
+                self.targets,
+                config,
+                refused,
+                coelutions,
+            )
+            if not moves:
+                return None
+            given, given_compounds = give(peaks, compounds[as_found], moves)
+            result = screen(given, given_compounds, shared)
+            after = result[0]
+            takers = set(moves.values()) | {int(c.partner_idx) for c in shared}
+            lost = {
+                k
+                for k in takers
+                if not (
+                    after.at[k, "valid_candidate"] == 1
+                    and self.targets.main_name(after.at[k, "compound_name"])
+                    == target.get(k)
+                )
+            }
+            if not lost:
+                return (given, *result, moves, shared)
+            logger.debug(f"neighbour fragments refused by {sorted(lost)}")
+            refused |= lost
 
     def _noise_merges(
         self,
@@ -643,6 +732,15 @@ class Processor:
             peaks, compounds = merge(peaks, compounds[as_found], merges)
             compounds = compounds.assign(compound_name=None, valid_candidate=0)
             peaks, compounds, candidates, found = self.identify(peaks, compounds, time)
+
+        def screen(peaks, given, coelutions):
+            given = given[as_found].assign(compound_name=None, valid_candidate=0)
+            return self.identify(peaks, given, time, coelutions)[1:]
+
+        given = self._neighbour_fragments(peaks, compounds, as_found, screen)
+        shared = []
+        if given is not None:
+            peaks, compounds, candidates, found, _, shared = given
         coelutions = self._coelutions(peaks, compounds, candidates)
         if coelutions:
             from esper.processing.coelution import split
@@ -651,8 +749,9 @@ class Processor:
             coelutions = [c for c in coelutions if c.partner_idx is not None]
             compounds = compounds.assign(compound_name=None, valid_candidate=0)
             peaks, compounds, candidates, found = self.identify(
-                peaks, compounds, time, coelutions
+                peaks, compounds, time, shared + coelutions
             )
+        coelutions = shared + coelutions
         _store(
             self.con, mid, self.method, peaks, compounds, candidates, found, coelutions
         )

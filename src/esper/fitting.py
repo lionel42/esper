@@ -805,6 +805,141 @@ def merge_compounds(
     return main
 
 
+def give_peaks(
+    con: sqlite3.Connection, measurement_id: int, moves: dict, coelutions=()
+) -> None:
+    """Give peaks of a stored measurement to other compounds for good (the fragments of
+    identified neighbours, ``esper.processing.rules.neighbour_fragments``; as
+    ``merge_compounds`` merges), single transaction.
+
+    ``moves``: peak_idx -> compound_idx, in ``peak`` and ``extraction_peak`` (a refit
+    gives them to it). The compounds left without a peak are deleted, the others that
+    gave or took one get their summaries again (``compound_summaries``, their largest
+    peak ``is_max_of_cmp``; as extracted too, ``extraction_compound``); their
+    identification is left to the caller. ``coelutions``: of the ions two compounds
+    share, stored (added to the co-elution of the same pair if stored already); the next
+    fit splits them (``split_shared_ions``). The counts of the measurement are updated.
+    """
+    mid = int(measurement_id)
+    if not moves:
+        return
+    moved = [int(i) for i in moves]
+    marks = ", ".join("?" * len(moved))
+    with con:
+        changed = {
+            int(row[0])
+            for table in ("peak", "extraction_peak")
+            for row in con.execute(
+                f"SELECT compound_idx FROM {table} WHERE measurement_id = ?"
+                f" AND peak_idx IN ({marks}) AND compound_idx IS NOT NULL",
+                (mid, *moved),
+            )
+        } | {int(k) for k in moves.values()}
+        for table in ("peak", "extraction_peak"):
+            con.executemany(
+                f"UPDATE {table} SET compound_idx = ? WHERE measurement_id = ?"
+                " AND peak_idx = ?",
+                [(int(k), mid, int(i)) for i, k in moves.items()],
+            )
+        idxs = sorted(changed)
+        in_idxs = ", ".join("?" * len(idxs))
+        left = {
+            int(row[0])
+            for table in ("peak", "extraction_peak")
+            for row in con.execute(
+                f"SELECT DISTINCT compound_idx FROM {table} WHERE measurement_id = ?"
+                f" AND compound_idx IN ({in_idxs})",
+                (mid, *idxs),
+            )
+        }
+        empty = [i for i in idxs if i not in left]
+        kept = [i for i in idxs if i in left]
+        con.execute(
+            f"DELETE FROM extraction_compound WHERE measurement_id = ?"
+            f" AND compound_idx IN ({in_idxs})",
+            (mid, *idxs),
+        )
+        if empty:
+            con.execute(
+                f"DELETE FROM compound WHERE measurement_id = ?"
+                f" AND compound_idx IN ({', '.join('?' * len(empty))})",
+                (mid, *empty),
+            )
+        if kept:
+            in_kept = ", ".join("?" * len(kept))
+            peaks = pd.read_sql(
+                "SELECT peak_idx, compound_idx, mass, rt_s, prominence, is_max_of_cmp,"
+                f" start_s, stop_s FROM peak WHERE measurement_id = ?"
+                f" AND compound_idx IN ({in_kept})",
+                con,
+                params=(mid, *kept),
+                index_col="peak_idx",
+            )
+            _set_max_of_cmp(peaks, kept)
+            con.executemany(
+                "UPDATE peak SET is_max_of_cmp = ? WHERE measurement_id = ?"
+                " AND peak_idx = ?",
+                [(int(v), mid, int(i)) for i, v in peaks["is_max_of_cmp"].items()],
+            )
+            current = _read_compounds(con, mid, kept)
+            now = compound_summaries(peaks, current, kept)
+            if fit_version(con, mid) is not None:
+                extracted, _ = extraction(con, mid)
+                extracted = extracted[extracted["compound_idx"].isin(kept)].copy()
+                _set_max_of_cmp(extracted, kept)
+                was = compound_summaries(extracted, current, kept)
+                differ = [
+                    i
+                    for i in kept
+                    if i in was.index and not was.loc[[i]].equals(now.loc[[i]])
+                ]
+                if differ:
+                    db.insert(
+                        con,
+                        "extraction_compound",
+                        was.loc[differ]
+                        .assign(measurement_id=mid)
+                        .rename_axis("compound_idx")
+                        .reset_index(),
+                    )
+            assignments = ", ".join(f"{c} = ?" for c in COMPOUND_SUMMARY_COLUMNS)
+            values = now.astype(object).where(now.notna(), None)
+            con.executemany(
+                f"UPDATE compound SET {assignments} WHERE measurement_id = ?"
+                " AND compound_idx = ?",
+                [(*values.loc[i].tolist(), mid, i) for i in kept],
+            )
+        _add_coelutions(con, mid, coelutions)
+        db.update_counts(con, mid)
+
+
+def _add_coelutions(con: sqlite3.Connection, mid: int, coelutions) -> None:
+    """Store co-elutions of shared ions (in the caller's transaction): the shared ions
+    of a pair stored already are added to its row, the other pairs are new rows."""
+    import json
+
+    new = []
+    for c in coelutions:
+        if c.partner_idx is None:
+            continue
+        row = con.execute(
+            "SELECT partner_idx, shared_ions FROM coelution WHERE measurement_id = ?"
+            " AND compound_idx = ?",
+            (mid, int(c.compound_idx)),
+        ).fetchone()
+        if row is None:
+            new.append(c)
+        elif row[0] == int(c.partner_idx):
+            shared = json.loads(row[1] or "{}")
+            shared.update({str(m): round(f, 4) for m, f in sorted(c.shared.items())})
+            con.execute(
+                "UPDATE coelution SET shared_ions = ? WHERE measurement_id = ?"
+                " AND compound_idx = ?",
+                (json.dumps(shared), mid, int(c.compound_idx)),
+            )
+    store_coelutions(con, mid, new)
+
+
 # --- co-elutions (esper.processing.coelution) ------------------------------------------
 
 # The ions two compounds of a co-elution share are split by their shapes (fitted on their

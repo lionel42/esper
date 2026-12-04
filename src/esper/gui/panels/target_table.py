@@ -57,10 +57,17 @@ class TargetTablePanel(TablePanel):
         )
         self.found_only = QCheckBox("found")
         self.found_only.setToolTip("Only the targets found in this measurement")
-        for check in (self.targets_only, self.found_only):
+        self.ri_refs_only = QCheckBox("RI refs")
+        self.ri_refs_only.setToolTip(
+            "Only the retention index references (calibrants) of the data directory"
+            " (esper ri-refs)"
+        )
+        self.ri_refs_only.setVisible(bool(self.data.ri_reference_targets))
+        for check in (self.targets_only, self.found_only, self.ri_refs_only):
             check.toggled.connect(lambda _: self.refilter())
         self.toolbar.insertWidget(1, self.targets_only)
         self.toolbar.insertWidget(2, self.found_only)
+        self.toolbar.insertWidget(3, self.ri_refs_only)
         if self.data.targets.empty:
             self.filter_edit.setPlaceholderText(
                 "No targets, import them with: esper targets (GCwerks: esper upload)"
@@ -96,6 +103,8 @@ class TargetTablePanel(TablePanel):
             df = df[df["is_target"]]
         if self.found_only.isChecked() and len(df):
             df = df[df["found"]]
+        if self.ri_refs_only.isChecked() and len(df):
+            df = df[df.index.isin(self.data.ri_reference_targets)]
         return df
 
     def add_context_actions(self, menu: QMenu, key) -> None:

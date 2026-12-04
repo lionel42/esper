@@ -20,6 +20,7 @@
         targets_only: true    # only the spectra of the targets with an rt
       ri:                     # the references of the runs (RetentionIndexConfig)
         min_score: 0.95
+        max_rt_shift_s: 30    # looked for within this of their rt in the reference run
       rules:                  # after the identification (esper.processing.rules)
         noise_merge: true
         saturation_pieces: 10 # a compound with this many pieces in its range takes them

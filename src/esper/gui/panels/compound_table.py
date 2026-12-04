@@ -109,6 +109,13 @@ class CompoundTablePanel(TablePanel):
         self.valid_only = QCheckBox("valid only")
         self.valid_only.toggled.connect(lambda _: self.refilter())
         self.toolbar.insertWidget(1, self.valid_only)
+        self.ri_refs_only = QCheckBox("RI refs")
+        self.ri_refs_only.setToolTip(
+            "Only the retention index references (calibrants) found in this measurement"
+        )
+        self.ri_refs_only.toggled.connect(lambda _: self.refilter())
+        self.ri_refs_only.setVisible(data.processing.uses_retention_index)
+        self.toolbar.insertWidget(2, self.ri_refs_only)
 
     def load(self) -> pd.DataFrame:
         mid = self.selection.measurement_id
@@ -224,6 +231,8 @@ class CompoundTablePanel(TablePanel):
     def filter_rows(self, df: pd.DataFrame) -> pd.DataFrame:
         if self.valid_only.isChecked() and len(df):
             df = df[df["valid_candidate"] == 1]
+        if self.ri_refs_only.isChecked() and len(df):
+            df = df[df["is_ref_ri"] == 1]
         return df
 
     def current_key(self):

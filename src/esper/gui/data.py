@@ -585,7 +585,9 @@ class EsperData:
 
     @_cached_method(maxsize=32)
     def ri_anchors(self, measurement_id: int) -> tuple[np.ndarray, np.ndarray]:
-        """(retention index, rt) of the reference compounds of a measurement, by increasing rt."""
+        """(retention index, rt) of the reference compounds of a measurement, by increasing
+        rt: interpolated between them without its references found
+        (``run_retention_index``)."""
         compounds = self.compounds(measurement_id)
         refs = compounds[compounds["is_ref_ri"] == 1].dropna(subset=["retention_index"])
         refs = refs.sort_values("rt_mean_s")
@@ -598,9 +600,21 @@ class EsperData:
             "rt_mean_s"
         ].to_numpy(dtype=float)
 
+    @_cached_method(maxsize=32)
+    def run_retention_index(self, measurement_id: int):
+        """The rt -> RI of a run from its references found as stored
+        (``esper.retention_index.RunRetentionIndex``), None: none stored or too few
+        (the runs imported with alpinac's peaks: ``ri_anchors``)."""
+        from esper.retention_index import run_retention_index
+
+        return run_retention_index(self.con, int(measurement_id))
+
     def expected_rts(self, measurement_id: int, ri) -> np.ndarray:
         """rt expected in a measurement for retention indexes (NaN if not possible)."""
         ri = np.asarray(ri, dtype=float)
+        model = self.run_retention_index(measurement_id)
+        if model is not None:
+            return model.rt(ri)
         anchors_ri, anchors_rt = self.ri_anchors(measurement_id)
         if len(anchors_ri) < 2:
             return np.full(ri.shape, np.nan)
@@ -609,6 +623,9 @@ class EsperData:
     def expected_ris(self, measurement_id: int, rt) -> np.ndarray:
         """Retention indexes of rts in a measurement (NaN if not possible)."""
         rt = np.asarray(rt, dtype=float)
+        model = self.run_retention_index(measurement_id)
+        if model is not None:
+            return model.ri(rt)
         anchors_ri, anchors_rt = self.ri_anchors(measurement_id)
         if len(anchors_ri) < 2:
             return np.full(rt.shape, np.nan)
@@ -678,6 +695,18 @@ class EsperData:
     def targets_found(self, measurement_id: int) -> frozenset[str]:
         """Targets that have a compound in the measurement."""
         names = self.compounds(measurement_id)["compound_name"].dropna().unique()
+        return frozenset(
+            t for t in (self.target_index.target_of(n) for n in names) if t is not None
+        )
+
+    @cached_property
+    def ri_reference_targets(self) -> frozenset[str]:
+        """Targets that are a retention index reference (calibrant) of the data
+        directory: the enabled ``ri_reference`` rows, by their names and aliases."""
+        from esper.retention_index import read_references, reference_names
+
+        refs = read_references(self.con)
+        names = set().union(*reference_names(refs, self.target_index).values())
         return frozenset(
             t for t in (self.target_index.target_of(n) for n in names) if t is not None
         )
