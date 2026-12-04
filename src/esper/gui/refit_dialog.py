@@ -11,6 +11,7 @@ the fit of the override (``fit_fill_items``).
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -51,13 +52,13 @@ from esper.fit_overrides import (
     DEFAULT_SIGMA_RANGE_S,
     FitOverride,
     FitOverrideParams,
-    delete_fit_override,
+    delete_fit_overrides,
     fit_override_peaks,
     read_fit_overrides,
     reference_rt,
     refit_runs,
     run_fit_overrides,
-    save_fit_override,
+    save_fit_overrides,
 )
 from esper.fitting import FITTED_PEAK_SOURCES, extraction
 from esper.gui.data import EsperData
@@ -71,6 +72,9 @@ from esper.gui.panels.chromatogram_items import (
 from esper.gui.plotting import make_plot
 from esper.gui.style import TARGET_COLOR
 from esper.gui.widgets import StepCombo
+
+# Errors of the writes to the data directory (and of reading its esper.yaml)
+WRITE_ERRORS = (sqlite3.Error, OSError, ValueError, db.SchemaVersionError)
 
 MASS_ROLE = Qt.ItemDataRole.UserRole
 # Window fitted by default: the bounds of the compound's peaks, widened by this [s]
@@ -248,6 +252,9 @@ class RefitDialog(QDialog):
         self.compound_idx = compound_idx
         self.base = data.processing.fit
         self.saved = False  # runs fitted again: the caller reloads
+        # (target, mass) -> id of the override saved by the dialog: edited by the next
+        # save even if it no longer applies to the run opened
+        self._saved_ids: dict[tuple[str, float], int] = {}
         self._positions: list[float] = []  # absolute, in this run
         self._position_lines: list[pg.InfiniteLine] = []
         self._extraction = None  # (peaks, frame) of the run, read once
@@ -591,12 +598,21 @@ class RefitDialog(QDialog):
         )
 
     def _existing(self, mass) -> FitOverride | None:
-        """The override of the target on ``mass`` that applies to this run."""
-        if self.target is None:
+        """The override of the target on ``mass`` that the dialog edits (replaced when
+        saved, removed when deleted): the one it saved last, else the one that applies to
+        the run the dialog was opened on. Not the one of the preview run: what is saved
+        does not depend on the run shown."""
+        target = self.target
+        if target is None:
             return None
-        sample_type = self.data.measurements.at[self.measurement_id, "sample_type"]
+        fit_overrides = read_fit_overrides(self.data.con, target)
+        saved_id = self._saved_ids.get((target, float(mass)))
+        for fit_override in fit_overrides:
+            if fit_override.fit_override_id == saved_id:
+                return fit_override
+        opened = self.data.measurements.loc[self.opened_id]
         for fit_override in run_fit_overrides(
-            read_fit_overrides(self.data.con, self.target), self.run_time, sample_type
+            fit_overrides, opened["acq_datetime"], opened["sample_type"]
         ):
             if float(fit_override.mass) == float(mass):
                 return fit_override
@@ -775,8 +791,13 @@ class RefitDialog(QDialog):
         self._on_masses_changed()
 
     def _on_preview_run_text(self, text: str) -> None:
-        self._on_run_text(self.preview_run, text)
-        self._set_run(self.preview_run.combo.currentData())
+        """A run typed in the preview box: the first whose name contains it is shown."""
+        combo = self.preview_run.combo
+        for i in range(combo.count()):
+            if text in combo.itemText(i):
+                self._set_run(combo.itemData(i))
+                break
+        self.preview_run.set_current(self.measurement_id)
 
     def _fill_preview_runs(self, runs: list[tuple[int, str]]) -> None:
         """The runs of the scope in the preview box, with the run opened and the one
@@ -805,13 +826,14 @@ class RefitDialog(QDialog):
         self.preview_mass.blockSignals(False)
         existing = [o for m in masses if (o := self._existing(m)) is not None]
         self.delete_button.setEnabled(bool(existing))
+        opened = self.data.measurements.at[self.opened_id, "name"]
         self.existing_label.setText(
-            "Overrides applying to this run, replaced when saved: "
+            f"Overrides edited (applying to {opened}), replaced when saved: "
             + ", ".join(
                 f"#{o.fit_override_id} ({mass_label(o.mass)})" for o in existing
             )
             if existing
-            else "No override of these masses applies to this run yet."
+            else f"No override of these masses applies to {opened} yet."
         )
         if load:
             self._load(existing[0] if existing else None)
@@ -834,12 +856,12 @@ class RefitDialog(QDialog):
     def _update_count(self) -> None:
         if not hasattr(self, "count_label") or self.target is None:
             return
+        runs = self._runs([self.fit_override(m) for m in self.masses()])
+        self._fill_preview_runs(runs)  # also without a reference rt: to choose a run
         if self.reference is None and self._relative is None:
             self.count_label.setText("")
             return
-        runs = self._runs([self.fit_override(m) for m in self.masses()])
         self.count_label.setText(f"<b>{len(runs)}</b> fitted runs")
-        self._fill_preview_runs(runs)
 
     # --- window and positions -------------------------------------------------------
 
@@ -1093,12 +1115,17 @@ class RefitDialog(QDialog):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        con = db.connect(self.data.data_dir, create=True)  # schema with fit_override
         try:
-            for fit_override in new:
-                save_fit_override(con, fit_override)
-        finally:
-            con.close()
+            con = db.connect(self.data.data_dir, create=True)  # schema: fit_override
+            try:
+                ids = save_fit_overrides(con, new)  # all the masses or none
+            finally:
+                con.close()
+        except WRITE_ERRORS as e:
+            QMessageBox.warning(self, "esper", f"Could not save the override: {e}")
+            return
+        for fit_override, fit_override_id in zip(new, ids):
+            self._saved_ids[(fit_override.target, fit_override.mass)] = fit_override_id
         self._refit(runs)
 
     def _delete(self) -> None:
@@ -1117,15 +1144,21 @@ class RefitDialog(QDialog):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        con = db.connect(self.data.data_dir, create=True)
         try:
-            for fit_override in existing:
-                delete_fit_override(con, fit_override.fit_override_id)
-        finally:
-            con.close()
+            con = db.connect(self.data.data_dir, create=True)
+            try:
+                delete_fit_overrides(con, [o.fit_override_id for o in existing])
+            finally:
+                con.close()
+        except WRITE_ERRORS as e:
+            QMessageBox.warning(self, "esper", f"Could not delete the override: {e}")
+            return
+        for o in existing:
+            self._saved_ids.pop((o.target, float(o.mass)), None)
         self._refit(runs)
 
     def _refit(self, runs: list[tuple[int, str]]) -> None:
+        """Fit the runs again after the overrides were saved or deleted."""
         progress = QProgressDialog("Fitting the runs…", "Stop", 0, len(runs), self)
         progress.setWindowTitle("esper")
         progress.setWindowModality(Qt.WindowModality.WindowModal)
@@ -1137,18 +1170,33 @@ class RefitDialog(QDialog):
             QApplication.processEvents()
             return not progress.wasCanceled()
 
-        done, failed = refit_runs(self.data.data_dir, runs, step)
-        progress.setValue(len(runs))
+        error = None
+        try:
+            done, failed = refit_runs(self.data.data_dir, runs, step)
+        except WRITE_ERRORS as e:
+            error, done, failed = e, [], []
+        finally:
+            progress.close()
+        # the overrides changed even if no run could be fitted again
         self.saved = True
         self.data.reload()
-        message = f"{len(done)} of {len(runs)} run(s) fitted again."
-        if len(done) + len(failed) < len(runs):
-            message += (
-                "\nStopped: the others keep their fit until fitted again"
-                " (esper process: their fit is outdated)."
+        if error is not None:
+            QMessageBox.warning(
+                self,
+                "esper",
+                f"The overrides are saved, but the runs could not be fitted again:"
+                f" {error}\n\nThey keep their fit until fitted again (esper process:"
+                " their fit is outdated).",
             )
-        if failed:
-            message += "\nFailed: " + ", ".join(name for name, _ in failed)
-        QMessageBox.information(self, "esper", message)
+        else:
+            message = f"{len(done)} of {len(runs)} run(s) fitted again."
+            if len(done) + len(failed) < len(runs):
+                message += (
+                    "\nStopped: the others keep their fit until fitted again"
+                    " (esper process: their fit is outdated)."
+                )
+            if failed:
+                message += "\nFailed: " + ", ".join(name for name, _ in failed)
+            QMessageBox.information(self, "esper", message)
         self._extraction = None
         self._on_masses_changed()

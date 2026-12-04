@@ -177,6 +177,9 @@ class SpectrumPanel(BasePanel):
             self.plot.removeItem(item)
         self._items = []
         self._masses = np.array([])
+        # set again by _draw_reference, not reached without a spectrum to show
+        self._reference = None
+        self.reference_label.setText("")
         sel = self.selection
         expected = (
             self.data.target_masses(sel.measurement_id, sel.target)

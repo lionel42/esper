@@ -177,12 +177,13 @@ class MainWindow(QMainWindow):
             return self.data is not None
         return False
 
-    def open_data(self, data_dir: Path) -> None:
+    def open_data(self, data_dir: Path) -> bool:
+        """Open a data directory; False (and the one open kept) if it cannot be."""
         try:
             data = EsperData(data_dir)
         except (FileNotFoundError, ValueError, db.SchemaVersionError) as e:
             QMessageBox.critical(self, "esper", str(e))
-            return
+            return False
 
         while self.stack.count():
             widget = self.stack.widget(0)
@@ -207,6 +208,7 @@ class MainWindow(QMainWindow):
         if not data.measurements.empty:
             self.selection.select_measurement(int(data.measurements.index[-1]))
         self.show_view(0)
+        return True
 
     def open_link_url(self, url: str) -> None:
         """Open an ``esper://`` link (received from another ``esper gui``)."""
@@ -224,7 +226,8 @@ class MainWindow(QMainWindow):
             self.data is None
             or Path(link.data_dir).resolve() != Path(self.data.data_dir).resolve()
         ):
-            self.open_data(link.data_dir)
+            if not self.open_data(link.data_dir):
+                return  # not shown in the directory open: another run or compound
         elif self.data is None:
             default = default_data_dir()
             if default is not None:

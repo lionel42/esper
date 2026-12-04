@@ -243,29 +243,46 @@ def _row(fit_override: FitOverride) -> dict:
 def save_fit_override(con: sqlite3.Connection, fit_override: FitOverride) -> int:
     """Insert the override, or replace the one of its ``fit_override_id``; returns its id.
     Commits."""
-    row = _row(fit_override)
+    return save_fit_overrides(con, [fit_override])[0]
+
+
+def save_fit_overrides(
+    con: sqlite3.Connection, fit_overrides: list[FitOverride]
+) -> list[int]:
+    """``save_fit_override`` of each, in one transaction (all saved or none); returns
+    their ids. Commits."""
+    ids = []
     with con:
-        if fit_override.fit_override_id is None:
-            columns = ", ".join(row)
-            cursor = con.execute(
-                f"INSERT INTO fit_override ({columns}) VALUES"
-                f" ({', '.join('?' * len(row))})",
-                tuple(row.values()),
-            )
-            return int(cursor.lastrowid)
-        assignments = ", ".join(f"{c} = ?" for c in row)
-        con.execute(
-            f"UPDATE fit_override SET {assignments} WHERE override_id = ?",
-            (*row.values(), int(fit_override.fit_override_id)),
-        )
-        return int(fit_override.fit_override_id)
+        for fit_override in fit_overrides:
+            row = _row(fit_override)
+            if fit_override.fit_override_id is None:
+                columns = ", ".join(row)
+                cursor = con.execute(
+                    f"INSERT INTO fit_override ({columns}) VALUES"
+                    f" ({', '.join('?' * len(row))})",
+                    tuple(row.values()),
+                )
+                ids.append(int(cursor.lastrowid))
+            else:
+                assignments = ", ".join(f"{c} = ?" for c in row)
+                con.execute(
+                    f"UPDATE fit_override SET {assignments} WHERE override_id = ?",
+                    (*row.values(), int(fit_override.fit_override_id)),
+                )
+                ids.append(int(fit_override.fit_override_id))
+    return ids
 
 
 def delete_fit_override(con: sqlite3.Connection, fit_override_id: int) -> None:
+    delete_fit_overrides(con, [fit_override_id])
+
+
+def delete_fit_overrides(con: sqlite3.Connection, fit_override_ids: list[int]) -> None:
+    """Delete the overrides, in one transaction. Commits."""
     with con:
-        con.execute(
+        con.executemany(
             "DELETE FROM fit_override WHERE override_id = ?",
-            (int(fit_override_id),),
+            [(int(i),) for i in fit_override_ids],
         )
 
 

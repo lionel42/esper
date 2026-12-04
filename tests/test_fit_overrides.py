@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import sqlite3
 
 import numpy as np
 import pandas as pd
@@ -21,10 +22,12 @@ from esper.fit_overrides import (
     FitOverride,
     FitOverrideParams,
     delete_fit_override,
+    delete_fit_overrides,
     fit_window,
     read_fit_overrides,
     run_fit_overrides,
     save_fit_override,
+    save_fit_overrides,
 )
 from esper.fitting import fit_measurement
 from esper.processing.config import processing_config
@@ -311,3 +314,25 @@ def test_broad_peak_late_in_the_run():
     )
     capped = fit_window(t, y, [1500.0], relative, BASE)
     assert capped["rt_sigma"].iloc[0] < 5.0
+
+
+def test_overrides_saved_together(tmp_path):
+    """The overrides of several masses: all saved or none."""
+    con = db.connect(tmp_path, create=True)
+    con.execute(
+        "CREATE TEMP TRIGGER refuse BEFORE INSERT ON fit_override WHEN NEW.mass = 99"
+        " BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        save_fit_overrides(
+            con,
+            [FitOverride("E-target", 31, -1, 1), FitOverride("E-target", 99, -1, 1)],
+        )
+    assert read_fit_overrides(con) == []
+    ids = save_fit_overrides(
+        con, [FitOverride("E-target", 31, -1, 1), FitOverride("E-target", 32, -1, 1)]
+    )
+    assert sorted(o.fit_override_id for o in read_fit_overrides(con)) == sorted(ids)
+    delete_fit_overrides(con, ids)
+    assert read_fit_overrides(con) == []
+    con.close()
