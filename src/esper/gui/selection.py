@@ -158,6 +158,30 @@ class Selection(QObject):
             values.update(compound_values)
         self._set(**values)
 
+    def select_target_in(self, measurement_id: int, target: str) -> None:
+        """Go to a measurement and to the compound of the target there (or to where it
+        is expected), whatever was selected before."""
+        self._set(
+            measurement_id=measurement_id,
+            target=target,
+            **self._target_values(measurement_id, target, keep_mass=False),
+        )
+
+    def select_position(
+        self, measurement_id: int, rt: float, mass: int | None = None
+    ) -> None:
+        """Go to an rt of a measurement, no compound selected (``mass`` None: keep it)."""
+        values = {
+            "measurement_id": measurement_id,
+            "compound_idx": None,
+            "candidate": None,
+            "target": None,
+            "rt": float(rt),
+        }
+        if mass is not None:
+            values["mass"] = int(mass)
+        self._set(**values)
+
     def select_candidate(self, candidate: str | None) -> None:
         """Follow the compounds with that candidate name (and its target, if any)."""
         values = {

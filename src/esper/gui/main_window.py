@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 
 import pyqtgraph as pg
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,6 +26,7 @@ from esper import __version__, db
 from esper.gui.data import EsperData
 from esper.gui.data_dir_dialog import DataDirDialog, copy_path, show_in_file_manager
 from esper.gui.library_loader import library_loader
+from esper.gui.links import LinkServer, apply_link, send_to_running
 from esper.gui.open_dialog import OpenDataDialog, ask_data_dir, is_data_dir
 from esper.gui.selection import Selection
 from esper.gui.settings import settings_manager
@@ -32,6 +35,7 @@ from esper.gui.views.chromatograms import ChromatogramsView
 from esper.gui.views.mass_cal import MassCalView
 from esper.gui.views.results import ResultsView
 from esper.gui.views.search import SearchView
+from esper.link import Link, LinkError, parse_link
 
 # Tabs, in order; the first one shows the chromatogram of the selection
 VIEWS: list[type[BaseView]] = [ChromatogramsView, ResultsView, SearchView, MassCalView]
@@ -204,6 +208,49 @@ class MainWindow(QMainWindow):
             self.selection.select_measurement(int(data.measurements.index[-1]))
         self.show_view(0)
 
+    def open_link_url(self, url: str) -> None:
+        """Open an ``esper://`` link (received from another ``esper gui``)."""
+        try:
+            link = parse_link(url)
+        except LinkError as e:
+            QMessageBox.warning(self, "esper", str(e))
+            return
+        self.open_link(link)
+
+    def open_link(self, link: Link) -> None:
+        """Show the run and compound of a link, opening its data directory if needed."""
+        self._raise()
+        if link.data_dir is not None and (
+            self.data is None
+            or Path(link.data_dir).resolve() != Path(self.data.data_dir).resolve()
+        ):
+            self.open_data(link.data_dir)
+        elif self.data is None:
+            default = default_data_dir()
+            if default is not None:
+                self.open_data(default)
+            else:
+                self.choose_data_dir()
+        if self.data is None:
+            return
+        try:
+            note = apply_link(self.selection, link)
+        except LinkError as e:
+            QMessageBox.warning(self, "esper", str(e))
+            return
+        self.show_view(0)
+        self.statusBar().showMessage(note or f"Opened {link.describe()}", 8000)
+
+    def _raise(self) -> None:
+        """Bring the window to the front (the desktop may only flash it)."""
+        self.setWindowState(
+            (self.windowState() & ~Qt.WindowState.WindowMinimized)
+            | Qt.WindowState.WindowActive
+        )
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def _show_data_dir_info(self) -> None:
         DataDirDialog(self.data.data_dir, self.data.con, self).exec()
 
@@ -246,18 +293,49 @@ def _default_platform_theme() -> None:
         os.environ["QT_QPA_PLATFORMTHEME"] = "gnome"
 
 
-def run(data_dir: Path | None = None) -> int:
+def default_data_dir() -> Path | None:
+    """Data directory of a link without ``dir``: $ESPER_DATA_DIR, else the one
+    opened last."""
+    env = os.environ.get("ESPER_DATA_DIR")
+    if env:
+        return Path(env)
+    for path in settings_manager().settings.recent_data_dirs:
+        if is_data_dir(Path(path)):
+            return Path(path)
+    return None
+
+
+def run(data_dir: Path | None = None, link: Link | None = None) -> int:
+    """Open the GUI (on a data directory, or on what a link points at).
+
+    With a link, the esper already running for this user, if any, shows it and this
+    call returns at once. The first esper started receives the links of the next ones.
+    """
     _default_platform_theme()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("esper")
+    if link is not None and data_dir is not None and link.data_dir is None:
+        link = replace(link, data_dir=Path(data_dir).resolve())
+    running = send_to_running(None if link is None else link.url())
+    if running and link is not None:
+        return 0
+    link_server = LinkServer(app)
+    if not running:
+        link_server.listen()
+
     # Matches the desktop entry (window grouping, Wayland icon)
     app.setDesktopFileName("esper")
     icon = resources.files("esper") / "resources" / "esper.svg"
     app.setWindowIcon(QIcon(str(icon)))
     pg.setConfigOptions(background="w", foreground="k", antialias=True)
-    window = MainWindow(data_dir)
+    window = MainWindow(None if link is not None else data_dir)
+    link_server.received.connect(window.open_link_url)
     window.show()
-    if data_dir is None and not window.choose_data_dir() and window.data is None:
+    if link is not None:
+        window.open_link(link)
+        if window.data is None:
+            return 0
+    elif data_dir is None and not window.choose_data_dir() and window.data is None:
         # Cancelled: nothing to show
         return 0
     return app.exec()

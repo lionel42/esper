@@ -93,5 +93,10 @@ baseline over ±3 half widths at half maximum, limited to the prominence bases o
   filter, row count and following the selection are shared.
 - **Selection** (`selection.py`) is the state shared by all panels: measurement, compound,
   compound name, mass, rt.
+- **Links** (`links.py`, `esper/link.py`): `esper://open?run=...&cmp=...` links select a
+  run and a compound (or a target, an rt, a mass) with `apply_link`. The first `esper gui`
+  of a user listens on a local socket (`LinkServer`, `esper-links-<user>`); a later
+  `esper gui <link>` (the desktop runs it when a link is clicked) sends the link there and
+  exits (`send_to_running`).
 - **EsperData** (`data.py`) queries the database and the chromatogram files on demand, with
   small caches.
