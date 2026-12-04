@@ -95,6 +95,28 @@ def test_masses_instead_of_main():
     assert masses_instead_of_main(peaks, (2,), {82}) == []
 
 
+def test_masses_instead_of_main_several_compounds():
+    """Several compounds selected (ctrl click): each without a peak on the main ion (of
+    the first) drawn on its most prominent mass, so that the peaks of all are shown."""
+    import pandas as pd
+
+    from esper.gui.panels.chromatogram import masses_instead_of_main
+
+    peaks = pd.DataFrame(
+        {
+            "compound_idx": [0, 0, 1, 1, 2, 2],
+            "mass": [82.0, 117.0, 117.0, 119.0, 43.0, 57.0],
+            "prominence": [100.0, 50.0, 200.0, 300.0, 80.0, 90.0],
+        }
+    )
+    # compound 0 has its peak on 82, 1 and 2 none: their most prominent masses
+    assert masses_instead_of_main(peaks, (0, 1, 2), {82}) == [119, 57]
+    # compound 1 has one on 117: only compound 2's
+    assert masses_instead_of_main(peaks, (0, 1, 2), {117}) == [57]
+    # none has one: all the masses of their peaks, as for one compound
+    assert masses_instead_of_main(peaks, (1, 2), {82}) == [119, 117, 57, 43]
+
+
 def test_rt_window_resets_the_view(app, tmp_path, monkeypatch):
     """Choosing another rt range sets the view again (rt_window_changed), it is not a
     redraw keeping the view (changed)."""
@@ -165,6 +187,8 @@ def test_rt_range():
     # Several compounds: around all, widened by the longest duration
     lo, hi = rt_range(pd.concat([extraction, fit]), RtWindow.D1, 100.0)
     np.testing.assert_allclose((lo, hi), (99 - 2 * half, 200 + 3 * half))
+    # A half width around all the selected compounds (their most prominent peak)
+    assert rt_range(pd.concat([extraction, fit]), RtWindow.S30, 100.0) == (70.0, 230.0)
     # No duration known (a target not found, no width): the fallback half width
     assert rt_range(None, RtWindow.D1, 50.0) == (
         50.0 - FALLBACK_HALF_WINDOW,

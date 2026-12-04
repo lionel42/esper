@@ -122,13 +122,18 @@ def draw_curve(
     )
 
 
+def peak_apexes(peaks: pd.DataFrame) -> np.ndarray:
+    """rt of the apex of each peak [s]: of the fit, else of the extraction."""
+    fit_rt = peaks["fit_rt_s"].to_numpy(dtype=float)
+    return np.where(np.isfinite(fit_rt), fit_rt, peaks["rt_s"].to_numpy(dtype=float))
+
+
 def peak_bounds(peaks: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """Start and end of each peak [s]: its integration bounds (``integration_bounds``),
     else (a peak split by the fit) ``N_HWHM`` half widths of its fitted shape on each side
     of its apex; NaN when neither is known."""
     start, stop = integration_bounds(peaks)
-    fit_rt = peaks["fit_rt_s"].to_numpy(dtype=float)
-    rt = np.where(np.isfinite(fit_rt), fit_rt, peaks["rt_s"].to_numpy(dtype=float))
+    rt = peak_apexes(peaks)
     width = peaks["width_s"].to_numpy(dtype=float)
     sigma = peaks["fit_sigma_s"].to_numpy(dtype=float)
     hwhm = 0.5 * np.where(np.isfinite(width), width, FWHM_PER_SIGMA * sigma)
@@ -142,18 +147,24 @@ def rt_range(
     peaks: pd.DataFrame | None, rt_window: RtWindow, rt: float
 ) -> tuple[float, float] | None:
     """The rt range shown around the selected compound at ``rt``, with ``peaks`` its
-    peaks (None: no compound, e.g. a target not found); None: the whole chromatogram.
+    peaks (of all the selected compounds; None: no compound, e.g. a target not found);
+    None: the whole chromatogram.
 
-    In peak durations: from the start of its most prominent peak to its end (of each
-    selected compound), widened by that many durations (of the longest) on each side.
+    From the start of the most prominent peak of each selected compound to the end of
+    the last, widened on each side by that many peak durations (of the longest), or by
+    the half width; the half width around ``rt`` when no duration is known.
     """
-    if rt_window.half_width is not None:
-        return rt - rt_window.half_width, rt + rt_window.half_width
-    if rt_window.durations is None:
+    if rt_window.half_width is None and rt_window.durations is None:
         return None
+    main = None
     if peaks is not None and not peaks.empty:
-        main = peaks.sort_values("prominence", ascending=False)
-        start, stop = peak_bounds(main.groupby("compound_idx").head(1))
+        main = peaks.sort_values("prominence", ascending=False, kind="stable")
+        main = main.groupby("compound_idx", sort=False).head(1)
+    if rt_window.half_width is not None:
+        apexes = [rt] if main is None else [rt, *peak_apexes(main)]
+        return min(apexes) - rt_window.half_width, max(apexes) + rt_window.half_width
+    if main is not None:
+        start, stop = peak_bounds(main)
         ok = np.isfinite(start) & np.isfinite(stop) & (stop > start)
         if ok.any():
             start, stop = start[ok], stop[ok]
@@ -163,13 +174,19 @@ def rt_range(
 
 
 def masses_instead_of_main(peaks: pd.DataFrame, compound_idxs, main_masses) -> list:
-    """The masses of the peaks of the selected compounds when none is on the main
-    masses (e.g. a target whose main ion was not detected in the run, found on another
-    of its ions), by decreasing prominence; else none."""
+    """The masses drawn for the selected compounds without a peak on the main masses, by
+    decreasing prominence: when none has one (e.g. a target whose main ion was not
+    detected in the run, found on another of its ions), the masses of all their peaks;
+    else the most prominent mass of each compound without one (several compounds
+    selected, e.g. with ctrl click, each of its own main ion)."""
     own = peaks[peaks["compound_idx"].isin(compound_idxs)]
-    if own.empty or own["mass"].isin(list(main_masses)).any():
+    if own.empty:
         return []
-    own = own.sort_values("prominence", ascending=False)
+    own = own.sort_values("prominence", ascending=False, kind="stable")
+    on_main = own["mass"].isin(list(main_masses))
+    if on_main.any():
+        missing = ~own["compound_idx"].isin(own.loc[on_main, "compound_idx"])
+        own = own[missing].groupby("compound_idx", sort=False).head(1)
     return [column_mass(f"{m:g}") for m in own["mass"].drop_duplicates()]
 
 
