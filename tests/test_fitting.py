@@ -204,6 +204,22 @@ def test_match_compounds_thresholds():
     assert match_compounds(peaks, shapes).iloc[2] in (A, B)
 
 
+def test_match_compounds_undetermined_rt_is_bounded():
+    # A noise piece whose rt the fit did not determine (rt_u of minutes, as m/z 79 of
+    # 261020.0240.air.1, 29 s before 3-methylhexane) matches no compound by its width:
+    # it would drag the mean rt of the compound
+    shapes = pd.DataFrame(
+        {"rt_s": [1825.3], "sigma_s": [1.17], "n_peaks": [5]}, index=[A]
+    )
+    peaks = pd.DataFrame(
+        {"fit_rt_s": [1796.6, 1825.9], "fit_sigma_s": [1.18, 1.18]}
+    ).assign(fit_rt_u_s=821.0)
+    matched = match_compounds(peaks, shapes)
+    assert pd.isna(matched.iloc[0])
+    # within a sigma of the compound, an uncertain rt still matches
+    assert matched.iloc[1] == A
+
+
 def test_compound_shapes_weighted_by_height():
     reference = pd.DataFrame(
         {

@@ -61,14 +61,8 @@ from esper.windows import cuts_of, is_continuous, measured_windows
 
 logger = logging.getLogger(__name__)
 
-# Increase when the fit changes (2: prominence and height of the fitted signal,
-# extraction kept; 3: peaks added by the seeds, groups split at valleys, the peak
-# function of FIT_CONFIG (EMG), fit_rt_s / fit_height its apex; 4: the background of each
-# group chosen among constant / linear / exponential, fit_baseline_slope; 5: the pieces
-# matching no compound are compounds of their own, named by target search; a target keeps
-# the piece of its split peak nearest its expected rt; with schema 12, the prominence
-# bases in seconds)
-FIT_VERSION = 5
+# Increase when the fit changes
+FIT_VERSION = 6
 # Gaussian convention of peaxart's peak shapes, and the half widths of the extraction
 # are clipped to this range [s] (peaxart.ChromatogramFitConfig, esper.deconvolution.FIT_CONFIG)
 CONVENTION = FIT_CONFIG.convention
@@ -284,9 +278,13 @@ def fit_peaks(
 # compound's. Measured on 251104.1724.air.1 (peaks not split, against their own
 # compound without them): 95 % are within 0.28 sigma (99 %: 0.9, weak or
 # misassigned peaks) and within a factor 1.7 of the width; coeluting compounds
-# resolved by the fit are ~2 sigma apart.
+# resolved by the fit are ~2 sigma apart. The widened tolerance is at most
+# RT_TOLERANCE_MAX_SIGMA of the compound's sigma: a weak piece whose rt the fit did not
+# determine (rt uncertainty of minutes) would otherwise match any compound of its width,
+# however far, and drag its mean rt.
 RT_TOLERANCE_SIGMA = 0.3
 RT_TOLERANCE_U = 3.0
+RT_TOLERANCE_MAX_SIGMA = 1.0
 WIDTH_FACTOR = 2.0
 
 
@@ -328,6 +326,8 @@ def match_compounds(peaks: pd.DataFrame, shapes: pd.DataFrame) -> pd.Series:
 
     Cost of a match: squared rt difference in tolerances plus squared log width
     ratio in log(WIDTH_FACTOR); the compounds outside either tolerance do not match.
+    The rt tolerance, widened by the rt uncertainty of the peak, is at most
+    ``RT_TOLERANCE_MAX_SIGMA`` widths of the compound.
     """
     out = pd.Series(pd.NA, index=peaks.index, dtype="Int64")
     if shapes.empty or peaks.empty:
@@ -337,7 +337,10 @@ def match_compounds(peaks: pd.DataFrame, shapes: pd.DataFrame) -> pd.Series:
     rt_u = np.nan_to_num(peaks["fit_rt_u_s"].to_numpy(dtype=float), nan=0.0)[:, None]
     ref_rt = shapes["rt_s"].to_numpy(dtype=float)[None, :]
     ref_sigma = shapes["sigma_s"].to_numpy(dtype=float)[None, :]
-    tolerance = np.hypot(RT_TOLERANCE_SIGMA * ref_sigma, RT_TOLERANCE_U * rt_u)
+    tolerance = np.minimum(
+        np.hypot(RT_TOLERANCE_SIGMA * ref_sigma, RT_TOLERANCE_U * rt_u),
+        RT_TOLERANCE_MAX_SIGMA * ref_sigma,
+    )
     rt_cost = (rt - ref_rt) / tolerance
     with np.errstate(divide="ignore", invalid="ignore"):
         width_cost = np.log(sigma / ref_sigma) / np.log(WIDTH_FACTOR)
