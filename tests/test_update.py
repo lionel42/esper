@@ -268,7 +268,7 @@ def test_config(tmp_path):
 def test_cli(data_dir, fake, capsys):
     assert main(["update", str(data_dir), "--no-process"]) == 1  # a run failed
     out = capsys.readouterr()
-    assert "Runs: 2 updated, 0 up to date, 1 bad, 1 failed" in out.out
+    assert "Runs: 2 updated, 0 up to date, 1 bad, 0 flagged, 1 failed" in out.out
     assert f"FAILED {BROKEN} at calibrate" in out.err
     assert main(["update", str(data_dir), "--no-process"]) == 0  # nothing new
     assert "left out: 1 bad, 1 failed before (--retry)" in capsys.readouterr().out
@@ -359,6 +359,33 @@ def test_switched_off_during_the_whole_run(data_dir, fake, monkeypatch):
     summary = run(data_dir, runs=[GOOD])
     assert summary.bad == [(GOOD, "switched_off")] and fake.steps() == [
         (GOOD, up.CHECK)
+    ]
+
+
+def test_low_signal_processed_and_flagged(data_dir, fake, monkeypatch):
+    # trap 2 not heated (2026-12-04): nothing eluted, the run processed all the same, reported
+    monkeypatch.setitem(QC, GOOD, ("low_signal", None))
+    summary = run(data_dir, runs=[GOOD])
+    assert fake.steps() == [(GOOD, s) for s in NO_GCWERKS]
+    assert summary.flagged == [(GOOD, "low_signal")] and summary.done == [GOOD]
+    assert f"{GOOD}: processed, but low_signal" in summary.message(data_dir)
+    con = db.connect(data_dir)
+    record = up.read_runs(con)[GOOD]
+    con.close()
+    assert record.status == up.DONE and record.qc_status == "low_signal"
+    summary = run(data_dir, runs=[GOOD])  # reported once
+    assert fake.steps() == [] and summary.flagged == []
+
+
+def test_new_check_does_not_redo_the_next_steps(data_dir, fake, monkeypatch):
+    run(data_dir, runs=[GOOD, FAILED_FILAMENT])
+    fake.steps()
+    # a new version of the check (twutils): only the check, the next steps if its rt_stop changed
+    monkeypatch.setattr(up, "CHECK_VERSION", up.CHECK_VERSION + 1)
+    monkeypatch.setitem(QC, FAILED_FILAMENT, ("filament_failed", 150.0))
+    run(data_dir, runs=[GOOD, FAILED_FILAMENT])
+    assert fake.steps() == [(GOOD, up.CHECK)] + [
+        (FAILED_FILAMENT, s) for s in NO_GCWERKS
     ]
 
 

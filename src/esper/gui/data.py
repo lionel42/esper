@@ -312,10 +312,16 @@ class EsperData:
     def measurements(self) -> pd.DataFrame:
         """All measurements, indexed by measurement_id, in acquisition order."""
         if self._measurements is None:
+            # the check of esper update (twutils): qc_status 'low_signal' is a flag
+            qc, update_run = "NULL AS qc_status, NULL AS qc_message", ""
+            if self._has_table("update_run"):
+                qc = "u.qc_status, u.qc_message"
+                update_run = "LEFT JOIN update_run u ON u.name = m.name"
             df = self._query(
-                """
-                SELECT m.*, mc.mode AS mass_cal_mode, mc.s_per_bin
+                f"""
+                SELECT m.*, mc.mode AS mass_cal_mode, mc.s_per_bin, {qc}
                 FROM measurement m LEFT JOIN mass_cal mc USING (measurement_id)
+                {update_run}
                 ORDER BY m.acq_datetime, m.name
                 """,
                 index_col="measurement_id",

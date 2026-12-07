@@ -7,7 +7,9 @@ each after those of :data:`DEPENDS`):
 
 1. ``check``: ``twutils.check``. The bad runs (:data:`BAD_STATUSES`: unreadable, short, filament off,
    no signal, switched off during the whole run) stop here; those whose filament failed or was
-   switched off go on until then (``rt_stop``: the next steps leave out the scans after it).
+   switched off go on until then (``rt_stop``: the next steps leave out the scans after it). The
+   flagged runs (:data:`FLAGGED_STATUSES`: low signal, almost nothing eluted) go on and are reported:
+   ``update_run.qc_status`` is their flag.
 2. ``calibrate``: ``esper calibrate`` -> ``<run>.alpinac/<run>.seg0_mc.json`` (options: ``calibrate:``).
    No fallback on the legacy calibration: if it fails, the next steps are not done.
 3. ``chromatograms``: ``esper chromatograms``, with that calibration.
@@ -21,8 +23,8 @@ Then ``esper process`` of the data directory: the runs whose processing failed o
 (:mod:`esper.provenance`).
 
 A step is done again when its inputs changed since (:func:`step_inputs`: its options, the version of
-its code ``*_VERSION``, the ``rt_stop`` of the check), a step it depends on was done again, or its
-output is missing. A run whose h5 file changed (time, size) starts again. A step that failed is not
+its code ``*_VERSION``, the ``rt_stop`` of the check), a step it depends on was done again (not the
+check: the next steps use only its ``rt_stop``, in their inputs), or its output is missing. A run whose h5 file changed (time, size) starts again. A step that failed is not
 tried again (it would fail the same way) unless its inputs changed, a step it depends on was done
 again, or ``retry``; a bad run is not checked again unless the check changed, or ``retry``. Each step
 is written in the ``update_run`` table before it starts: a step during which the update was killed
@@ -82,8 +84,9 @@ DEPENDS = {
 }
 """The steps whose output each step uses: done (and not failed) before it, and when done again, it too."""
 
-CHECK_VERSION = 1
-"""Version of the quality check (``twutils.check``): bump it when a change of twutils changes its statuses."""
+CHECK_VERSION = 2
+"""Version of the quality check (``twutils.check``): bump it when a change of twutils changes its statuses.
+2: ``low_signal`` (almost nothing eluted)."""
 UPLOAD_VERSION = 1
 """Version of the upload of a run: bump it when a change of the upload needs the runs uploaded again."""
 
@@ -96,6 +99,9 @@ BAD_STATUSES = frozenset({"unreadable", "short", "filament_off", "no_signal"})
 (``switched_off`` without ``rt_failure``, during the whole run: bad too)."""
 STOPPED_STATUSES = frozenset({"filament_failed", "switched_off"})
 """``twutils.RunStatus`` of the runs processed until ``rt_failure``."""
+FLAGGED_STATUSES = frozenset({"low_signal"})
+"""``twutils.RunStatus`` of the runs processed, but reported: their data is suspect (almost nothing
+eluted: the sample not injected?)."""
 
 RUNNING = "running"
 """The error of a step while it runs: still there at the next update, the update was killed during it."""
@@ -374,6 +380,8 @@ class UpdateSummary:
     """Runs found bad now: (name, QC summary)."""
     stopped: list[tuple[str, str]] = field(default_factory=list)
     """Runs done until their filament failed or was switched off: (name, QC summary)."""
+    flagged: list[tuple[str, str]] = field(default_factory=list)
+    """Runs found suspect now (:data:`FLAGGED_STATUSES`), processed all the same: (name, QC summary)."""
     failed: list[tuple[str, str, str]] = field(default_factory=list)
     """Steps that failed now (or during which an update was killed): (name, step, error)."""
     left_bad: list[str] = field(default_factory=list)
@@ -398,6 +406,7 @@ class UpdateSummary:
         lines = [f"- {n}: failed at {step}: {error}" for n, step, error in self.failed]
         lines += [f"- {n}: not processed, {qc}" for n, qc in self.bad]
         lines += [f"- {n}: processed until the failure, {qc}" for n, qc in self.stopped]
+        lines += [f"- {n}: processed, but {qc}" for n, qc in self.flagged]
         lines += [
             f"- {n}: processing failed: {error}" for n, error in self.process_failed
         ]
@@ -579,8 +588,9 @@ class _Updater:
             depends = [d for d in DEPENDS[step] if d in self.steps]
             if not all(d in ok for d in depends):
                 continue  # a step it depends on failed
+            # the check done again: the next steps only if its rt_stop changed (in their hashes)
             changed = record.steps.get(step) != hashes[step] or any(
-                d in redone for d in depends
+                d in redone and d != CHECK for d in depends
             )
             if step in record.failures:
                 if not (self.retry or changed):
@@ -608,6 +618,8 @@ class _Updater:
                     return
                 if record.qc_status in STOPPED_STATUSES:
                     summary.stopped.append((name, qc))
+                if record.qc_status in FLAGGED_STATUSES:
+                    summary.flagged.append((name, qc))
                 hashes = self._hashes(record.rt_stop_s)  # the next steps until rt_stop
         record.status = FAILED if record.failures else DONE
         if redone:

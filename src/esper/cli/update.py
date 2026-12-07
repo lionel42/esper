@@ -71,6 +71,7 @@ def run(args: argparse.Namespace) -> int:
         f"{len(summary.done)} updated",
         f"{len(summary.up_to_date)} up to date",
         f"{len(summary.bad)} bad",
+        f"{len(summary.flagged)} flagged",
         f"{len(summary.failed)} failed",
     ]
     if summary.left_bad or summary.left_failed:
@@ -84,6 +85,8 @@ def run(args: argparse.Namespace) -> int:
         print(f"  FAILED {name} at {step}: {error}", file=sys.stderr)
     for name, qc in summary.bad:
         print(f"  BAD {name}: {qc}", file=sys.stderr)
+    for name, qc in summary.flagged:
+        print(f"  FLAGGED {name}: {qc}", file=sys.stderr)
     if (
         summary.process is not None
     ):  # all of them; the new ones are reported (Mattermost)

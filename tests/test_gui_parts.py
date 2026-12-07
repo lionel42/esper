@@ -143,3 +143,51 @@ def test_ips_bounds_of_a_mass_measured_in_a_window(tmp_path):
         assert area == pytest.approx(1000 * np.sqrt(2 * np.pi), rel=0.01)
     finally:
         data.close()
+
+
+def test_measurements_with_the_check_of_esper_update(tmp_path):
+    """The qc_status of esper update (a flag: low_signal) in the measurements and the info panel."""
+    import esper.update as up
+    from esper import db
+    from esper.gui.data import EsperData
+    from esper.gui.panels.chromatogram_info import info_lines
+
+    con = db.connect(tmp_path, create=True)
+    con.executemany(
+        "INSERT INTO measurement (measurement_id, name, source_dir, source_mtime,"
+        " source_size, imported_at) VALUES (?, ?, '', 0, 0, '')",
+        [(1, "261204.0059.air.1"), (2, "261204.0229.air.1"), (3, "250101.0000.air.1")],
+    )
+    for name, status, message in [
+        ("261204.0059.air.1", "ok", None),
+        ("261204.0229.air.1", "low_signal", "CF3 peaks at most 0.01"),
+    ]:
+        record = up.UpdateRun(
+            name, "", 0, 0, up.DONE, qc_status=status, qc_message=message
+        )
+        up.write_run(con, record)
+    con.close()
+    data = EsperData(tmp_path)
+    try:
+        m = data.measurements
+        assert m.loc[2, "qc_status"] == "low_signal" and m.loc[1, "qc_status"] == "ok"
+        assert pd.isna(m.loc[3, "qc_status"])  # not done by esper update
+
+        def check(mid):
+            selection = type(
+                "Sel",
+                (),
+                {
+                    "measurement_id": mid,
+                    "compound_idx": None,
+                    "target": None,
+                    "mass": None,
+                },
+            )()
+            lines = dict(info_lines(data, selection, None, {"check"}))
+            return dict(lines.get("Run", [])).get("check")
+
+        assert check(2) == "low_signal: CF3 peaks at most 0.01"
+        assert check(1) == "ok" and check(3) is None
+    finally:
+        data.close()

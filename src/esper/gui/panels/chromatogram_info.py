@@ -46,6 +46,7 @@ INFO_ITEMS: tuple[InfoItem, ...] = (
     InfoItem("sample", RUN, "sample", "Sample type"),
     InfoItem("port", RUN, "port", "Inlet port"),
     InfoItem("acquired", RUN, "acquired", "Start of the acquisition"),
+    InfoItem("check", RUN, "check", "Quality check of esper update (e.g. low signal)"),
     InfoItem(
         "instrument", RUN, "instrument", "Instrument, peak source and identification"
     ),
@@ -178,6 +179,12 @@ def info_lines(
     values["acquired"] = (
         "unknown" if pd.isna(m.acq_datetime) else f"{m.acq_datetime:%Y-%m-%d %H:%M}"
     )
+    qc_status = getattr(m, "qc_status", None)
+    if isinstance(qc_status, str):  # not checked by esper update: left out
+        qc_message = getattr(m, "qc_message", None)
+        values["check"] = (
+            f"{qc_status}: {qc_message}" if isinstance(qc_message, str) else qc_status
+        )
     instrument = getattr(m, "instrument", None)
     if isinstance(instrument, str):
         source = getattr(m, "peak_source", None)
