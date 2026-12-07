@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -205,13 +206,18 @@ class OverlayOptions(QObject):
     """The overlays checked (keys of ``OVERLAYS``), with a 'Masses' menu in several plots.
 
     Checking the 3rd mass checks the 2nd too (which can then be unchecked alone).
+
+    Also the masses hidden (a click on their legend entry), in all the plots of the
+    overlays (a chromatogram panel and its relative one).
     """
 
     changed = Signal()
+    hidden_changed = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.checked: set[str] = set(DEFAULT_OVERLAYS)
+        self.hidden: set = set()  # masses (None: TIC)
 
     def __contains__(self, key: str) -> bool:
         return key in self.checked
@@ -222,6 +228,28 @@ class OverlayOptions(QObject):
         if checked != self.checked:
             self.checked = checked
             self.changed.emit()
+
+    def set_hidden(self, mass, hidden: bool) -> None:
+        """Hide (or show again) a mass in the plots."""
+        new = self.hidden | {mass} if hidden else self.hidden - {mass}
+        if new != self.hidden:
+            self.hidden = new
+            self.hidden_changed.emit()
+
+    def show_all(self) -> None:
+        if self.hidden:
+            self.hidden = set()
+            self.hidden_changed.emit()
+
+    def add_legend_entry(self, legend: pg.LegendItem, item, mass, label: str) -> None:
+        """A legend entry of a curve: a click hides (or shows) its mass in all the
+        plots."""
+        legend.addItem(item, label)
+        sample = legend.items[-1][0]
+        # the sample shows or hides the curve itself, then emits
+        sample.sigClicked.connect(
+            lambda item, mass=mass: self.set_hidden(mass, not item.isVisible())
+        )
 
     def add_menu(self, plot: pg.PlotWidget) -> dict[str, QCheckBox]:
         """Add the 'Masses' submenu to the right click menu of a plot (checkboxes keep
@@ -366,6 +394,8 @@ class ChromatogramPanel(BasePanel):
         self._keep_range = False
         self._annotations: list = []
         self._curve_items: list = []
+        # the items of each mass drawn (curve, peaks): hidden with it
+        self._items_of_mass: dict = {}
         # the masses of the selected compounds drawn as the main one, which has no
         # peak of them (``masses_instead_of_main``)
         self.instead_of_main: list = []
@@ -383,6 +413,7 @@ class ChromatogramPanel(BasePanel):
         self.overlays = OverlayOptions(self)
         self.overlay_checks = self.overlays.add_menu(self.plot)
         self.overlays.changed.connect(self._redraw_keeping_view)
+        self.overlays.hidden_changed.connect(self._apply_hidden)
         self.draw_options = DrawOptions(self)
         self.draw_options.add_menus(self.plot)
         self.draw_options.changed.connect(self._redraw_keeping_view)
@@ -409,7 +440,18 @@ class ChromatogramPanel(BasePanel):
         # (while hidden, e.g. the chromatogram of the Results view, it is only redrawn
         # when shown, after any number of selections)
         self._keep_range = False
+        # another run or compound: its masses all shown
+        if fields & {"measurement_id", "compound_idx", "compound_idxs"}:
+            self.overlays.show_all()
         super().on_selection_changed(fields)
+
+    def _apply_hidden(self) -> None:
+        """Hide the items of the masses hidden (in this plot and the relative one)."""
+        for mass, items in self._items_of_mass.items():
+            for item in items:
+                item.setVisible(mass not in self.overlays.hidden)
+        for sample, _ in self.legend.items:
+            sample.update()
 
     def _overlay_masses(self, x_range=None) -> list[int | None]:
         """Masses to overlay on the main one (None: TIC), in display order; "peaking
@@ -564,13 +606,18 @@ class ChromatogramPanel(BasePanel):
         show_legend = (
             len(curves) > 1 and len(curves) - (not several) <= MAX_LEGEND_ENTRIES
         )
+        if not show_legend:  # no legend entry to show a hidden mass again
+            self.overlays.show_all()
 
         peaks = self.data.peaks(sel.measurement_id)
         for curve in curves:
             item = draw_curve(self.plot, curve, style=self.draw_options.curve_style)
             self._curve_items.append(item)
+            self._items_of_mass.setdefault(curve.mass, []).append(item)
             if show_legend:
-                self.legend.addItem(item, curve.label)
+                self.overlays.add_legend_entry(
+                    self.legend, item, curve.mass, curve.label
+                )
             # Fitted peaks of the overlaid masses, unless there are too many
             if (
                 curve in overlays
@@ -579,19 +626,23 @@ class ChromatogramPanel(BasePanel):
                 and curve.mass is not TIC
                 and show_legend
             ):
-                self._add_all(
-                    fit_fill_items(
-                        curve.t, peaks[peaks["mass"] == curve.mass], curve.color
+                with self._items_of(curve.mass):
+                    self._add_all(
+                        fit_fill_items(
+                            curve.t, peaks[peaks["mass"] == curve.mass], curve.color
+                        )
                     )
-                )
         labeled: set[int] = set()
-        self._annotate(main.t, main.y, sel.mass, labeled=labeled)
+        with self._items_of(main.mass):
+            self._annotate(main.t, main.y, sel.mass, labeled=labeled)
         # the main mass has no peak of the compound: its peaks on the other masses
         # (each compound labeled once, on its most prominent mass)
         for curve in instead:
-            self._annotate(
-                curve.t, curve.y, curve.mass, color=curve.color, labeled=labeled
-            )
+            with self._items_of(curve.mass):
+                self._annotate(
+                    curve.t, curve.y, curve.mass, color=curve.color, labeled=labeled
+                )
+        self._apply_hidden()
         self._mark_target()
         if keep_range:
             self.plot.setRange(xRange=view_range[0], yRange=view_range[1], padding=0)
@@ -619,11 +670,19 @@ class ChromatogramPanel(BasePanel):
             return None
         return chromatogram_curve(series, drawn, mass)
 
+    @contextmanager
+    def _items_of(self, mass):
+        """The annotations added in the block are items of ``mass`` (hidden with it)."""
+        first = len(self._annotations)
+        yield
+        self._items_of_mass.setdefault(mass, []).extend(self._annotations[first:])
+
     def _clear(self) -> None:
         for item in self._annotations + self._curve_items:
             self.plot.removeItem(item)
         self._annotations = []
         self._curve_items = []
+        self._items_of_mass = {}
         self.legend.clear()
 
     def _update_info(self) -> None:

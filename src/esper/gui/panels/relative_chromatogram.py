@@ -31,7 +31,8 @@ class RelativeChromatogramPanel(BasePanel):
     with the same right click menus), not the selection; its curves are drawn as there
     (``draw_curve``: colors, gaps where a mass was not measured), and their peaks too
     (the integration of the main mass, the fitted shapes of the overlays), without the
-    labels; the peaks of an overlay are scaled with it.
+    labels; the peaks of an overlay are scaled with it. A mass hidden in one (a click on
+    its legend entry) is hidden in both.
     """
 
     title = "Relative chromatograms"
@@ -43,12 +44,17 @@ class RelativeChromatogramPanel(BasePanel):
         self._main: Curve | None = None
         self._overlays: list[Curve] = []
         self._items: list = []
+        # the curves of _items (_main and _overlays may be newer: redrawn when shown)
+        self._drawn: tuple[Curve, ...] = ()
         # the items of the peaks of each curve (main first), scaled with it
         self._peak_items: list[list] = []
 
         self.plot = make_plot()
         self.plot.setXLink(source.plot)
-        source.overlays.add_menu(self.plot)
+        self.legend = self.plot.addLegend(offset=(-10, 10))
+        self.overlays = source.overlays
+        self.overlays.add_menu(self.plot)
+        self.overlays.hidden_changed.connect(self._apply_hidden)
         self.draw_options = source.draw_options
         self.draw_options.add_menus(self.plot)
 
@@ -70,15 +76,32 @@ class RelativeChromatogramPanel(BasePanel):
     def redraw(self) -> None:
         for item in self._items + [i for items in self._peak_items for i in items]:
             self.plot.removeItem(item)
-        self._items, self._peak_items = [], []
+        self._items, self._peak_items, self._drawn = [], [], ()
+        self.legend.clear()
         if self._main is None:
             return
+        curves = self._drawn = (self._main, *self._overlays)
         self._items = [
             draw_curve(self.plot, c, style=self.draw_options.curve_style)
-            for c in (self._main, *self._overlays)
+            for c in curves
         ]
+        if self.source.legend.items:  # as the source: not when too many curves
+            for curve, item in zip(curves, self._items):
+                self.overlays.add_legend_entry(
+                    self.legend, item, curve.mass, curve.label
+                )
         self._peak_items = self._draw_peaks()
+        self._apply_hidden()
         self.rescale()
+
+    def _apply_hidden(self) -> None:
+        """Hide the curves (and their peaks) of the masses hidden in either plot."""
+        for curve, item, peak_items in zip(self._drawn, self._items, self._peak_items):
+            visible = curve.mass not in self.overlays.hidden
+            for i in (item, *peak_items):
+                i.setVisible(visible)
+        for sample, _ in self.legend.items:
+            sample.update()
 
     def _draw_peaks(self) -> list[list]:
         """The items of the peaks of each curve, as the source panel draws them: the

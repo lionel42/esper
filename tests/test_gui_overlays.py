@@ -256,3 +256,77 @@ def test_rt_range_menus_in_sync(app, tmp_path, monkeypatch):
 
     options.set("chromatogram_rt_window", RtWindow.S120)
     assert checked(plots[0]) == checked(plots[1]) == [RtWindow.S120.text]
+
+
+def test_mass_hidden_in_both_chromatograms(app, tmp_path, monkeypatch):
+    """A mass hidden from the legend of the chromatogram or of the relative one is
+    hidden in both, with its peaks; kept through a redraw, all shown again for another
+    compound."""
+    from test_gui_unit_masses import RT, scan_data
+
+    from esper.gui import settings as settings_module
+    from esper.gui.panels.chromatogram import ChromatogramPanel
+    from esper.gui.panels.relative_chromatogram import RelativeChromatogramPanel
+    from esper.gui.selection import Selection
+    from esper.gui.settings import SettingsManager
+
+    monkeypatch.setattr(
+        settings_module, "_manager", SettingsManager(tmp_path / "settings.json")
+    )
+    data = scan_data(tmp_path)
+    selection = Selection(data)
+    window = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(window)
+    panel = ChromatogramPanel(data, selection)
+    relative = RelativeChromatogramPanel(panel)
+    layout.addWidget(panel)
+    layout.addWidget(relative)
+    window.resize(600, 800)
+    window.show()
+
+    def redrawn():
+        """The chromatogram redrawn, then the relative one (from its curves)."""
+        for _ in range(3):
+            app.processEvents()
+
+    selection.select_compound(1, 0)  # m/z 69: the masses measured 69.4 and 69.6
+    redrawn()
+
+    def click(legend, label):
+        """A click on the legend entry (what pyqtgraph's ItemSample does)."""
+        sample = next(s for s, text in legend.items if text.text == label)
+        sample.item.setVisible(not sample.item.isVisible())
+        sample.sigClicked.emit(sample.item)
+
+    def shown(mass):
+        """Visibility of the items of a mass in the chromatogram, in the relative one."""
+        items = panel._items_of_mass[mass]
+        curves = (relative._main, *relative._overlays)
+        i = next(i for i, c in enumerate(curves) if c.mass == mass)
+        in_relative = [relative._items[i], *relative._peak_items[i]]
+        return {i.isVisible() for i in items}, {i.isVisible() for i in in_relative}
+
+    assert shown(69.6) == ({True}, {True})
+    click(panel.legend, "m/z 69.6")
+    assert panel.overlays.hidden == {69.6}
+    assert shown(69.6) == ({False}, {False}) and shown(69.4) == ({True}, {True})
+    panel._redraw_keeping_view()  # e.g. another integration: still hidden
+    redrawn()
+    assert shown(69.6) == ({False}, {False})
+    click(relative.legend, "m/z 69.6")  # shown again from the relative one
+    assert shown(69.6) == ({True}, {True})
+    click(relative.legend, "m/z 69.4")
+    assert shown(69.4) == ({False}, {False})
+    # one curve (m/z 85 alone): no legend to show it again, all shown
+    selection.select_mass(85)
+    redrawn()
+    assert not panel.legend.items and panel.overlays.hidden == set()
+    selection.select_mass(69)
+    redrawn()
+    click(panel.legend, "m/z 69.6")
+    selection.select_position(1, RT + 10)  # no compound: all shown
+    redrawn()
+    assert panel.overlays.hidden == set()
+    assert all(i.isVisible() for items in panel._items_of_mass.values() for i in items)
+    window.close()
+    data.close()
