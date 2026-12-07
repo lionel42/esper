@@ -23,6 +23,8 @@ SETTINGS_FILE = (
 
 # Number of data directories remembered
 MAX_RECENT_DATA_DIRS = 10
+# Number of runs remembered (File box of the chromatograms, right click)
+MAX_RECENT_RUNS = 15
 
 
 class Intensity(StrEnum):
@@ -153,6 +155,8 @@ class Settings:
     )
     # Data directories opened before, most recent first
     recent_data_dirs: list[str] = field(default_factory=list)
+    # Runs shown in the chromatograms, by name, most recent first
+    recent_runs: list[str] = field(default_factory=list)
     # Optional panels shown (true) or hidden (false) by the user: view -> panel ->
     # shown (titles; the panels not in it have their default)
     panels: dict[str, dict[str, bool]] = field(default_factory=dict)
@@ -198,6 +202,9 @@ class Settings:
         settings.compare = {
             p: v for p, v in settings.compare.items() if isinstance(v, bool)
         }
+        if not isinstance(settings.recent_runs, list):
+            settings.recent_runs = []
+        settings.recent_runs = [r for r in settings.recent_runs if isinstance(r, str)]
         if not settings.mass_drift_masses:
             settings.mass_drift_masses = Settings().mass_drift_masses
         settings.chromatogram_integration = OLD_INTEGRATIONS.get(
@@ -264,6 +271,16 @@ class SettingsManager(QObject):
         self.settings.recent_data_dirs = [
             p for p in self.settings.recent_data_dirs if p != data_dir
         ]
+        self.save()
+
+    def remember_run(self, name: str) -> None:
+        """Put a run first in the recent ones (saved if it was not first, no
+        ``changed`` signal)."""
+        recent = self.settings.recent_runs
+        if recent[:1] == [name]:
+            return
+        recent = [r for r in recent if r != name]
+        self.settings.recent_runs = [name] + recent[: MAX_RECENT_RUNS - 1]
         self.save()
 
     def panel_shown(self, view: str, panel: str) -> bool | None:

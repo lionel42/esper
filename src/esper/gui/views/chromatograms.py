@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pandas as pd
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit
 
@@ -16,9 +17,19 @@ from esper.gui.panels.relative_chromatogram import RelativeChromatogramPanel
 from esper.gui.panels.spectrum import SpectrumPanel
 from esper.gui.panels.target_table import TargetTablePanel
 from esper.gui.selection import Selection
+from esper.gui.settings import settings_manager
 from esper.gui.views.base import BaseView
 from esper.gui.widgets import StepCombo
 from esper.target_index import unit_mass
+
+
+def recent_files(
+    recent: list[str], names: pd.Series, current: int | None
+) -> list[tuple[str, int]]:
+    """(name, measurement id) of the ``recent`` runs found in ``names`` (by measurement
+    id), in their order, without the ``current`` one."""
+    ids = {name: int(mid) for mid, name in names.items()}
+    return [(r, ids[r]) for r in recent if r in ids and ids[r] != current]
 
 
 class ChromatogramToolbar(BasePanel):
@@ -31,8 +42,15 @@ class ChromatogramToolbar(BasePanel):
         super().__init__(data, selection, parent)
         self._cmp_items_mid = None
         self._mass_items_key = None
+        self._remembered_mid = None
 
         self.file_box = StepCombo("File:", min_width=200)
+        self.file_box.menu_title = "Recent files"
+        self.file_box.menu_items = lambda: recent_files(
+            settings_manager().settings.recent_runs,
+            self.data.measurements["name"],
+            self.selection.measurement_id,
+        )
         self.cmp_box = StepCombo("Cmp:", min_width=220)
         self.mass_box = StepCombo("Mass:", min_width=70)
         self.time_edit = QLineEdit()
@@ -118,6 +136,12 @@ class ChromatogramToolbar(BasePanel):
                 [(name, int(mid)) for mid, name in meas["name"].items()]
             )
         self.file_box.set_current(sel.measurement_id)
+        if (
+            sel.measurement_id in meas.index
+            and sel.measurement_id != self._remembered_mid
+        ):
+            self._remembered_mid = sel.measurement_id
+            settings_manager().remember_run(meas.at[sel.measurement_id, "name"])
 
         if self._cmp_items_mid != sel.measurement_id:
             self._cmp_items_mid = sel.measurement_id

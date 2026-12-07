@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPalette
+from collections.abc import Callable
+
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QAction, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -71,7 +73,8 @@ class StepCombo(QWidget):
     """Label, combobox and up/down buttons to step through the items.
 
     ``selected`` is emitted with the data of the chosen item, ``text_entered``
-    when typed text does not match any item.
+    when typed text does not match any item. With ``menu_items`` set, a right click
+    lists those items above the edit actions (choosing one emits ``selected``).
     """
 
     selected = Signal(object)
@@ -84,6 +87,9 @@ class StepCombo(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
+        # Title and (text, data) of the items of the right click menu, asked when shown
+        self.menu_title = ""
+        self.menu_items: Callable[[], list[tuple[str, object]]] | None = None
 
         self.combo = QComboBox(self)
         self.combo.setEditable(editable)
@@ -100,6 +106,12 @@ class StepCombo(QWidget):
             completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
             self.combo.lineEdit().returnPressed.connect(self._on_return)
         self.combo.activated.connect(self._on_activated)
+        # the line edit of an editable combo has its own menu: replaced by ours
+        for widget in filter(None, [self.combo, self.combo.lineEdit()]):
+            widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            widget.customContextMenuRequested.connect(
+                lambda pos, w=widget: self._show_menu(w, pos)
+            )
 
         up = QToolButton(self)
         up.setArrowType(Qt.ArrowType.UpArrow)
@@ -146,6 +158,32 @@ class StepCombo(QWidget):
 
     def _on_activated(self, index: int) -> None:
         self.selected.emit(self.combo.itemData(index))
+
+    def context_menu(self) -> QMenu:
+        """The right click menu: ``menu_items`` under ``menu_title``, above the edit
+        actions of the text (editable combo)."""
+        line_edit = self.combo.lineEdit()
+        menu = line_edit.createStandardContextMenu() if line_edit else QMenu(self)
+        if self.menu_items is None:
+            return menu
+        actions = []
+        if self.menu_title:
+            actions.append(QAction(self.menu_title, menu, enabled=False))
+        for text, data in self.menu_items() or [("none", None)]:
+            action = QAction(text, menu, enabled=data is not None)
+            action.triggered.connect(lambda _=False, d=data: self.selected.emit(d))
+            actions.append(action)
+        first = menu.actions()[0] if menu.actions() else None
+        menu.insertActions(first, actions)
+        if first is not None:
+            menu.insertSeparator(first)
+        return menu
+
+    def _show_menu(self, widget: QWidget, pos: QPoint) -> None:
+        menu = self.context_menu()
+        if menu.actions():
+            menu.exec(widget.mapToGlobal(pos))
+        menu.deleteLater()
 
     def _on_return(self) -> None:
         text = self.combo.currentText().strip()
