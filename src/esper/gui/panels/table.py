@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 from PySide6.QtCore import (
     QAbstractTableModel,
+    QEvent,
     QItemSelection,
     QItemSelectionModel,
     QModelIndex,
@@ -44,6 +45,8 @@ ROW_HEIGHT = 20
 SEARCH_DELAY_MS = 250
 # Initial width limit of a column (long names), the user can widen it
 MAX_COLUMN_WIDTH = 220
+# A stretched column (names) is at least as wide as its longest text, up to this [px]
+MAX_STRETCH_CONTENT_WIDTH = 400
 
 
 def _missing(value) -> bool:
@@ -84,7 +87,8 @@ class Column:
     function giving the background color of a (non missing) value.
     ``fits``: the column has a fixed width, enough for this text (e.g. ``"0000.0"``:
     the largest value), not sized on the rows shown first; ``stretch``: the column
-    takes the width left by the others (e.g. names).
+    is as wide as its longest text (up to ``MAX_STRETCH_CONTENT_WIDTH``) and takes the
+    width left by the others (e.g. names): the others scroll out of view first.
     """
 
     key: str
@@ -280,8 +284,16 @@ class TablePanel(BasePanel):
         )
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
+        # the stretched columns: widths set by _fit_stretched (Qt's Stretch mode would
+        # give them only what the others leave, down to nothing)
+        self._stretch_content: dict[int, int] = {}  # column -> width of its texts
+        self._fitting = False
         if any(c.stretch for c in self.columns):
             self.table.horizontalHeader().setStretchLastSection(False)
+            self.table.viewport().installEventFilter(self)
+            self.table.horizontalHeader().sectionResized.connect(
+                self._on_section_resized
+            )
         if self.default_sort is not None:
             key, order = self.default_sort
             column = [c.key for c in self.columns].index(key)
@@ -355,6 +367,12 @@ class TablePanel(BasePanel):
 
     def redraw(self) -> None:
         self._frame = self.load()
+        # of all the rows loaded: the width does not follow the filter
+        self._stretch_content = {
+            i: self._content_width(column, self._frame)
+            for i, column in enumerate(self.columns)
+            if column.stretch
+        }
         self.refilter()
 
     def refilter(self) -> None:
@@ -364,11 +382,6 @@ class TablePanel(BasePanel):
         self._updating = True
         self.model.set_frame(df, self.columns)
         self._updating = False
-        # per column: lost when the model makes its columns (from none)
-        header = self.table.horizontalHeader()
-        for i, column in enumerate(self.columns):
-            if column.stretch:
-                header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
         if first_fill and len(df):
             for i, column in enumerate(self.columns):
                 if column.stretch:
@@ -380,8 +393,46 @@ class TablePanel(BasePanel):
                 self.table.setColumnWidth(
                     i, min(self.table.columnWidth(i), MAX_COLUMN_WIDTH)
                 )
+        self._fit_stretched()
         self._update_count()
         self.show_current()
+
+    def _content_width(self, column: Column, df: pd.DataFrame) -> int:
+        """Width of the longest text of a column in ``df`` (or of its header), with the
+        margins, up to ``MAX_STRETCH_CONTENT_WIDTH``."""
+        metrics = self.table.fontMetrics()
+        header = self.table.horizontalHeader().fontMetrics()
+        texts = df[column.key] if column.key in df else []
+        widest = max(
+            (metrics.horizontalAdvance(column.text(v)) for v in texts), default=0
+        )
+        width = max(widest + 16, header.horizontalAdvance(column.header) + 28)
+        return min(width, MAX_STRETCH_CONTENT_WIDTH)
+
+    def _fit_stretched(self) -> None:
+        """The stretched columns: the width left by the others, at least their texts
+        (wider than the view: scrolled)."""
+        n = len(self.columns)
+        if not self._stretch_content or self.model.columnCount() != n:
+            return
+        shown = [i for i in range(n) if not self.table.isColumnHidden(i)]
+        stretched = [i for i in shown if i in self._stretch_content]
+        others = sum(self.table.columnWidth(i) for i in shown if i not in stretched)
+        spare = (self.table.viewport().width() - others) // max(len(stretched), 1)
+        self._fitting = True
+        for i in stretched:
+            self.table.setColumnWidth(i, max(self._stretch_content[i], spare))
+        self._fitting = False
+
+    def _on_section_resized(self, index: int, *_) -> None:
+        """Another column resized (by the user): the stretched ones fitted again."""
+        if not self._fitting and index not in self._stretch_content:
+            self._fit_stretched()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_stretched()
+        return super().eventFilter(watched, event)
 
     def _fitting_width(self, column: Column) -> int:
         """Width of a column with ``fits``: its text or its header, and the margins."""

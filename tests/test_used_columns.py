@@ -37,7 +37,7 @@ def test_compound_columns():
     assert _keys({"method": "suspect"}) == every
     # Target search: no library match, no RI (nor their combined score)
     target = _keys({"method": "target"})
-    assert not {"best_score", "best_spectrum", "retention_index"} & set(target)
+    assert not {"best_score", "retention_index"} & set(target)
     assert "best_score_combined" not in target
     assert {"compound_idx", "rt_mean_s", "name", "valid", "main_ion"} <= set(target)
     # With its RIs: the RI, still no library match

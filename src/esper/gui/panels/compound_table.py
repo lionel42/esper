@@ -30,7 +30,7 @@ def valid_color(text: str) -> str | None:
 
 
 # Columns of the spectral library matches, of the retention indices, and of both
-LIBRARY_COLUMNS = {"best_score", "best_spectrum"}
+LIBRARY_COLUMNS = {"best_score"}
 RI_COLUMNS = {"retention_index"}
 LIBRARY_AND_RI_COLUMNS = {"best_score_combined"}
 
@@ -102,9 +102,6 @@ class CompoundTablePanel(TablePanel):
             "ion",
             "{:d}",
             "Main ion: of the target (reference), else the most prominent mass",
-        ),
-        Column(
-            "best_spectrum", "spectrum", tooltip="Library spectrum of the best match"
         ),
     ]
 
