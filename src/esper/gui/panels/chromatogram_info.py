@@ -106,6 +106,15 @@ INFO_ITEMS: tuple[InfoItem, ...] = (
     ),
 )
 INFO_KEYS = {item.key: item for item in INFO_ITEMS}
+# The 'Minimal' choice of the settings: what the other parts of the GUI do not show (the
+# toolbar, the compound and target tables, the spectrum, the labels of the peaks: rt,
+# height, area) and is needed to judge the compound shown
+MINIMAL_ITEMS = (
+    "check",  # a quality problem of the run (e.g. low signal)
+    "expected_rt",  # where the target is expected (the dashed line has no value)
+    "peak_sn",  # signal to noise of the peak
+    "peak_fit_override",  # the peak fitted with an override
+)
 
 # Integration drawn: how its area is computed
 _INTEGRATION_TEXTS = {

@@ -191,3 +191,30 @@ def test_library_not_read_is_not_read_again(app, manager, monkeypatch):
     manager.update(replace(manager.settings, libraries=[Library("other", "/none")]))
     assert not loader.has_failed("broken")
     loader.wait()
+
+
+def test_settings_dialog_info_all_or_none(app, manager):
+    """Show / hide all the items, or those of a group (its buttons); the defaults."""
+    from esper.gui.panels.chromatogram_info import INFO_ITEMS, MINIMAL_ITEMS, PEAK
+    from esper.gui.settings_dialog import SettingsDialog
+
+    dialog = SettingsDialog()
+    buttons = {b.text(): b for b in dialog.findChildren(QtWidgets.QPushButton)}
+    buttons["Hide all"].click()
+    assert not any(c.isChecked() for c in dialog.info_checks.values())
+    peak_box = next(
+        b for b in dialog.findChildren(QtWidgets.QGroupBox) if b.title() == PEAK
+    )
+    all_peak = next(
+        b for b in peak_box.findChildren(QtWidgets.QPushButton) if b.text() == "all"
+    )
+    all_peak.click()
+    shown = {k for k, c in dialog.info_checks.items() if c.isChecked()}
+    assert shown == {i.key for i in INFO_ITEMS if i.group == PEAK}
+    buttons["Show all"].click()
+    assert all(c.isChecked() for c in dialog.info_checks.values())
+    buttons["Defaults"].click()
+    assert dialog.settings().chromatogram_info == {}
+    buttons["Minimal"].click()
+    shown = {k for k, c in dialog.info_checks.items() if c.isChecked()}
+    assert shown == set(MINIMAL_ITEMS) and shown <= {i.key for i in INFO_ITEMS}
