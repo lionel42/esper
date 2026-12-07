@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -30,7 +31,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from esper.gui.panels.chromatogram_info import GROUPS, INFO_ITEMS, shown_items
+from esper.gui.panels.chromatogram_info import (
+    GROUPS,
+    INFO_ITEMS,
+    MINIMAL_ITEMS,
+    shown_items,
+)
 from esper.gui.settings import Intensity, Settings, settings_manager
 from esper.libraries import Library
 
@@ -48,6 +54,19 @@ def _parse_masses(text: str) -> list[float]:
 
 def _masses_text(masses: list[float]) -> str:
     return ", ".join(f"{m:g}" for m in masses)
+
+
+def _buttons(*buttons: tuple[str, Callable]) -> QHBoxLayout:
+    """A row of small buttons (text, action), on the left; not triggered by Enter (the
+    dialog's OK)."""
+    row = QHBoxLayout()
+    for text, action in buttons:
+        button = QPushButton(text)
+        button.setAutoDefault(False)
+        button.clicked.connect(action)
+        row.addWidget(button)
+    row.addStretch()
+    return row
 
 
 class SettingsDialog(QDialog):
@@ -173,6 +192,15 @@ class SettingsDialog(QDialog):
         )
         note.setWordWrap(True)
         layout.addWidget(note)
+        every = [item.key for item in INFO_ITEMS]
+        layout.addLayout(
+            _buttons(
+                ("Show all", lambda: self._check_info(every, True)),
+                ("Hide all", lambda: self._check_info(every, False)),
+                ("Defaults", lambda: self._fill_info(Settings())),
+                ("Minimal", self._minimal_info),
+            )
+        )
         self.info_checks: dict[str, QCheckBox] = {}
         for group in GROUPS:
             box = QGroupBox(group)
@@ -183,6 +211,17 @@ class SettingsDialog(QDialog):
                 check.setToolTip(item.description)
                 grid.addWidget(check, i // 3, i % 3)
                 self.info_checks[item.key] = check
+            keys = [item.key for item in items]
+            grid.addLayout(
+                _buttons(
+                    ("all", lambda _=False, k=keys: self._check_info(k, True)),
+                    ("none", lambda _=False, k=keys: self._check_info(k, False)),
+                ),
+                0,
+                3,
+                Qt.AlignmentFlag.AlignTop,
+            )
+            grid.setColumnStretch(2, 1)  # the buttons on the right
             layout.addWidget(box)
         layout.addStretch()
         self._fill_info(settings)
@@ -190,6 +229,15 @@ class SettingsDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(content)
         return scroll
+
+    def _minimal_info(self) -> None:
+        """Only what the rest of the GUI does not show (``MINIMAL_ITEMS``)."""
+        for key, check in self.info_checks.items():
+            check.setChecked(key in MINIMAL_ITEMS)
+
+    def _check_info(self, keys: list[str], checked: bool) -> None:
+        for key in keys:
+            self.info_checks[key].setChecked(checked)
 
     def _fill_info(self, settings: Settings) -> None:
         shown = shown_items(settings.chromatogram_info)
