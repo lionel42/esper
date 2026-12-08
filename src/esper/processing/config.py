@@ -23,8 +23,10 @@
         max_rt_shift_s: 30    # looked for within this of their rt in the reference run
       rules:                  # after the identification (esper.processing.rules)
         noise_merge: true
-        saturation_pieces: 10 # a compound with this many pieces in its range takes them
+        saturation_pieces: 10 # a compound with this many pieces in its range takes those of its shape
         drop_unfitted_single_peaks: true
+        compounds:            # per target, the instrument's (CompoundRule): merged
+          H2O: {tailing_max: 10}  # and named; its fitted tail up to 10 sigma
       coelution:              # suspect screening: an unidentified compound tried as two
         enabled: true         # (CoelutionConfig, esper.processing.coelution)
         ri_window: 10         # both spectra: of targets with an RI within this
@@ -54,7 +56,7 @@ from esper import db
 from esper.deconvolution import FIT_CONFIG
 from esper.processing import METHODS, TARGET
 from esper.processing.coelution import CoelutionConfig
-from esper.processing.rules import RulesConfig
+from esper.processing.rules import CompoundRule, RulesConfig
 from esper.retention_index import RetentionIndexConfig
 
 logger = logging.getLogger(__name__)
@@ -238,6 +240,16 @@ def _section(default, values, where: str):
     )
 
 
+def _compound_rules(values, where: str) -> dict[str, CompoundRule]:
+    """The compound rules of ``rules: compounds:`` (target -> its keys, or nothing)."""
+    if not isinstance(values, dict):
+        raise ProcessingConfigError(f"{where}: expected targets, not {values!r}")
+    return {
+        str(target): _section(CompoundRule(), rule or {}, f"{where}.{target}")
+        for target, rule in values.items()
+    }
+
+
 def processing_config(section: dict | None, where: str = PROCESSING_KEY):
     """The ProcessingConfig of a ``processing:`` mapping (None: all defaults)."""
     section = section or {}
@@ -270,6 +282,11 @@ def processing_config(section: dict | None, where: str = PROCESSING_KEY):
                 default or px.BaselineConfig(), given, f"{where}.{name}"
             )
     config = dataclasses.replace(_DEFAULTS, **values)
+    if config.rules.compounds:
+        rules = _compound_rules(config.rules.compounds, f"{where}.rules.compounds")
+        config = dataclasses.replace(
+            config, rules=dataclasses.replace(config.rules, compounds=rules)
+        )
     if config.fit.convention != FIT_CONFIG.convention:
         # The stored widths and areas are of this convention (esper.fitting)
         raise ProcessingConfigError(

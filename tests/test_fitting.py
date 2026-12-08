@@ -577,6 +577,25 @@ def test_target_keeps_the_piece_nearest_its_expected_rt():
     assert table.at[5, "fit_rt_s"] == pytest.approx(T0 + 140.0, abs=0.2)
 
 
+def test_compound_of_a_rule_keeps_all_its_pieces():
+    # E's only peak (m/z 31) is split into 140 s and 145 s: the 145 s piece matches no
+    # compound; E of a compound rule (e.g. a saturated H2O) keeps both
+    peaks = extraction_peaks()
+    fitted = fit_peaks(chromatograms(), peaks, workers=1)
+    on_31 = fitted_peak_table(peaks, fitted).query("mass == 31")
+    assert len(on_31) == 2 and on_31["compound_idx"].isna().sum() == 1
+    on_31 = fitted_peak_table(peaks, fitted, whole={E}).query("mass == 31")
+    assert on_31["compound_idx"].tolist() == [E, E]
+    assert table_rows_of_others_unchanged(peaks, fitted, E)
+
+
+def table_rows_of_others_unchanged(peaks, fitted, idx) -> bool:
+    a = fitted_peak_table(peaks, fitted)
+    b = fitted_peak_table(peaks, fitted, whole={idx})
+    others = a["compound_idx"].ne(idx) & a["compound_idx"].notna()
+    return a[others].equals(b.loc[a.index[others]])
+
+
 def test_new_compounds_one_peak_per_mass_and_no_chain():
     # pieces matching no compound (sigma 1 s: tolerance 0.3 s from the first of a group)
     rows = [

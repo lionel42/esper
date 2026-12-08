@@ -184,13 +184,19 @@ def fit_mass(
     return _as_fitted(fitted, peaks, config), fitted.attrs.get("n_warnings", 0)
 
 
-def _task(y: np.ndarray, peaks: pd.DataFrame) -> tuple:
-    return (
+def _task(
+    y: np.ndarray, peaks: pd.DataFrame, tailing_max: pd.Series | None = None
+) -> tuple:
+    task = (
         y,
         peaks["rt_s"].to_numpy(dtype=float),
         peaks["start_s"].to_numpy(dtype=float),
         peaks["stop_s"].to_numpy(dtype=float),
     )
+    if tailing_max is None:
+        return task
+    bounds = tailing_max.reindex(peaks.index).to_numpy(dtype=float)
+    return (*task, bounds) if np.isfinite(bounds).any() else task
 
 
 def mass_windows(
@@ -232,10 +238,13 @@ def fit_peaks(
     workers: int | None = None,
     pool: Executor | None = None,
     config: px.ChromatogramFitConfig | None = None,
+    tailing_max: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Fitted peaks of all masses (see ``fit_mass``), in each window where the mass was
     measured (``mass_windows``); ``peaks`` indexed by peak_idx.
 
+    ``tailing_max``: the tail bound of some peaks (by peak_idx; NaN or missing: the
+    fit's), e.g. of the compounds of a compound rule (``rule_tailing_max``).
     ``frame``: the chromatograms (index: rt [s], columns: masses).
     ``pool``: the processes of the fits (``fit_pool``), else ``workers`` processes
     are started (None: the number of CPUs, 1: in this process).
@@ -248,7 +257,7 @@ def fit_peaks(
     groups.sort(key=lambda g: -len(g[2]))
     results = fit_chromatograms(
         None,
-        [(t, *_task(y, group)) for t, y, group in groups],
+        [(t, *_task(y, group, tailing_max)) for t, y, group in groups],
         config,
         workers,
         pool,
@@ -412,6 +421,7 @@ def fitted_peak_table(
     config: px.ChromatogramFitConfig | None = None,
     targets: dict[int, ExpectedTarget] | None = None,
     next_peak_idx: int | None = None,
+    whole=(),
 ) -> pd.DataFrame:
     """The peak table of a measurement with the fit (see the module docstring).
 
@@ -429,7 +439,10 @@ def fitted_peak_table(
     that ion), whatever shape it matches; the other pieces of that peak go to other
     compounds. The pieces matching no compound are left without one (``new_compounds``
     makes compounds of them). ``next_peak_idx``: of the first peak added (None: after the
-    last of ``peaks``).
+    last of ``peaks``). ``whole``: the compounds of a compound rule
+    (``esper.processing.rules``): all the pieces of their split peaks (within its half
+    maximum crossings) stay theirs, whatever shape they match (e.g. the plateau of a
+    saturated H2O, split in two by the fit).
     Returns all the peaks, indexed by peak_idx (new peaks after the last one), with
     ``is_max_of_cmp`` of all the compounds again.
     """
@@ -451,6 +464,8 @@ def fitted_peak_table(
     table["compound_idx"] = table["compound_idx"].astype("Int64")
 
     matched, to_match = [], []  # (peak_idx, fitted row)
+    split: set[int] = set()  # the fitted rows that are pieces of a split peak
+    whole = {int(i) for i in whole}
     for peak_idx, group in fitted.groupby("peak_idx"):
         peak = peaks.loc[peak_idx]
         inside = _taking_row(peak, group, min_hwhm)
@@ -466,6 +481,7 @@ def fitted_peak_table(
             to_match += [
                 (None, row) for i, row in group[inside].iterrows() if i != nearest
             ]
+            split.update(int(i) for i in group.index[inside])
         to_match += [(None, row) for _, row in group[~inside].iterrows()]
 
     for peak_idx, row in matched:
@@ -498,6 +514,8 @@ def fitted_peak_table(
             # its peaks. Matching another compound, it goes there (e.g. a peak of two
             # compounds the detection did not separate, given to each)
             compounds.iloc[k] = int(source)
+        if pd.notna(source) and int(source) in whole and int(row.name) in split:
+            compounds.iloc[k] = int(source)  # a piece of a peak of a rule's compound
 
     if next_peak_idx is not None:  # e.g. the peaks of some compounds only
         next_idx = next_peak_idx
@@ -1654,12 +1672,14 @@ def _fitted_table(
     ``_fit_inputs``). ``attrs["n_warnings"]``: warnings of the fits."""
     chromatogram_file, method, time = inputs
     frame = pd.read_parquet(Path(data_dir) / chromatogram_file)
-    fitted = fit_peaks(frame, peaks, workers, pool, config)
+    ruled = rule_compounds(con, mid, data_dir)
+    tailing_max = rule_tailing_max(peaks, ruled)
+    fitted = fit_peaks(frame, peaks, workers, pool, config, tailing_max)
     fitted = _with_fit_overrides(con, mid, fitted, frame, peaks, config, time)
     targets = None
     if target_search is not None and method == TARGET:
         targets = target_search.expected(names, time)
-    table = fitted_peak_table(peaks, fitted, config, targets, next_peak_idx)
+    table = fitted_peak_table(peaks, fitted, config, targets, next_peak_idx, ruled)
     table.attrs["n_warnings"] = fitted.attrs.get("n_warnings", 0)
     return table
 
@@ -1703,6 +1723,56 @@ def _with_fit_overrides(
             continue
         located.append((fit_override, reference))
     return apply_fit_overrides(fitted, frame, peaks, located, config or FIT_CONFIG)
+
+
+def rule_compounds(con: sqlite3.Connection, mid: int, data_dir: Path) -> dict:
+    """compound_idx -> the rule (``esper.processing.rules.CompoundRule``) of the
+    compounds of a measurement named a target of a compound rule (``processing: rules:
+    compounds:``; named by the processing or by hand, aliases resolved)."""
+    from esper.processing.config import read_processing_config
+    from esper.target_index import TargetIndex
+
+    rules = read_processing_config(data_dir).rules.compounds
+    if not rules:
+        return {}
+    has_hand = (
+        con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+            " AND name = 'compound_identification'"
+        ).fetchone()
+        is not None
+    )
+    name = "COALESCE(i.name, c.compound_name)" if has_hand else "c.compound_name"
+    hand = (
+        "LEFT JOIN compound_identification i USING (measurement_id, compound_idx)"
+        if has_hand
+        else ""
+    )
+    rows = con.execute(
+        f"SELECT c.compound_idx, {name} FROM compound c {hand}"
+        " WHERE c.measurement_id = ?",
+        (int(mid),),
+    ).fetchall()
+    targets = TargetIndex.from_db(con)
+    out = {}
+    for idx, n in rows:
+        if isinstance(n, str) and (targets.target_of(n) or n) in rules:
+            out[int(idx)] = rules[targets.target_of(n) or n]
+    return out
+
+
+def rule_tailing_max(peaks: pd.DataFrame, ruled: dict) -> pd.Series | None:
+    """The tail bound of the fit of the ``peaks`` (by peak_idx) of the compounds of a
+    compound rule with one (``ruled``: ``rule_compounds``; ``CompoundRule.tailing_max``),
+    None if none."""
+    bounds = {i: r.tailing_max for i, r in ruled.items() if r.tailing_max is not None}
+    if not bounds or peaks.empty:
+        return None
+    out = peaks["compound_idx"].map(
+        lambda i: bounds.get(int(i)) if pd.notna(i) else None
+    )
+    out = pd.to_numeric(out, errors="coerce")
+    return out if out.notna().any() else None
 
 
 def _fit_inputs(con: sqlite3.Connection, mid: int) -> tuple:

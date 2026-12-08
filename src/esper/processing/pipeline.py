@@ -44,6 +44,29 @@ class Identified(NamedTuple):
     split: int = 0
     #: peaks given to identified neighbours (fragments of identified neighbours)
     given: int = 0
+    #: compounds merged into others by the compound rules
+    ruled: int = 0
+
+
+def _coelution_compounds(coelutions) -> set[int]:
+    """The compounds of the co-elutions (main and partner)."""
+    out = set()
+    for c in coelutions:
+        out.add(int(c.compound_idx))
+        if c.partner_idx is not None:
+            out.add(int(c.partner_idx))
+    return out
+
+
+def _by_hand(con: sqlite3.Connection, mid: int) -> list[int]:
+    """The compounds of a measurement identified by hand."""
+    return [
+        int(row[0])
+        for row in con.execute(
+            "SELECT compound_idx FROM compound_identification WHERE measurement_id = ?",
+            (mid,),
+        )
+    ]
 
 
 def to_process(
@@ -411,11 +434,21 @@ class Processor:
             return (peaks, *self._screen(peaks, compounds, coelutions))
 
         peaks, compounds, candidates, found = identified()
-        merges = self._noise_merges(peaks, compounds, candidates)
+        rules = self.config.rules
+        frame = None
+        if rules.compounds or (rules.noise_merge and rules.saturation_pieces):
+            try:  # the shapes of the pieces (saturation, compound rules)
+                run = self._chromatograms(mid)
+            except FileNotFoundError as e:
+                logger.warning(f"run {mid}: no shapes for the rules: {e}")
+                run = None
+            frame = None if run is None else run[0]
+        merges = self._noise_merges(peaks, compounds, candidates, frame)
         for main, others in merges.items():
             merge_compounds(self.con, mid, [main, *others])
         if merges:
             peaks, compounds, candidates, found = identified()
+        n_merged = sum(map(len, merges.values()))
         stored = read_coelutions(self.con, mid)
         as_found = [c for c in compounds.columns if c not in IDENTIFICATION_COLUMNS]
 
@@ -435,6 +468,25 @@ class Processor:
             split += split_compound(self.con, mid, coelution, self.data_dir) is not None
         if split:
             peaks, compounds, candidates, found = identified()
+        merges, names = self._compound_rules(
+            compounds,
+            candidates,
+            self._time(mid),
+            {
+                *_coelution_compounds(read_coelutions(self.con, mid)),
+                *_by_hand(self.con, mid),
+            },
+            peaks,
+            frame,
+        )
+        for main, others in merges.items():
+            merge_compounds(self.con, mid, [main, *others])
+        if merges:
+            peaks, compounds, candidates, found = identified()
+        if names:
+            from esper.processing.rules import name_compounds
+
+            compounds = name_compounds(compounds, names)
         self._update_identification(mid, compounds, candidates, found, replace=True)
         self.record(mid, IDENTIFICATION, RETENTION_INDEX)
         dropped = 0
@@ -442,7 +494,7 @@ class Processor:
             dropped = drop_unfitted_single_peaks(self.con, mid)
         n_given = 0 if given is None else len(given[4])
         return Identified(
-            found, sum(map(len, merges.values())), dropped, split, n_given
+            found, n_merged, dropped, split, n_given, sum(map(len, merges.values()))
         )
 
     def _screen(self, peaks: pd.DataFrame, compounds: pd.DataFrame, coelutions=()):
@@ -529,15 +581,58 @@ class Processor:
             logger.debug(f"neighbour fragments refused by {sorted(lost)}")
             refused |= lost
 
+    def _compound_rules(
+        self,
+        compounds: pd.DataFrame,
+        candidates: pd.DataFrame | None,
+        time=None,
+        keep=(),
+        peaks: pd.DataFrame | None = None,
+        chromatograms: pd.DataFrame | None = None,
+    ) -> tuple[dict[int, list[int]], dict[int, str]]:
+        """The merges and names of the compound rules (``processing: rules: compounds:``,
+        ``esper.processing.rules.compound_rules``); ``keep``: compound_idx left alone;
+        ``peaks`` and ``chromatograms``: for the shapes of the compounds in range (None:
+        only the compounds of the target)."""
+        from esper.processing.identification import _expected
+        from esper.processing.rules import compound_rules, main_traces
+
+        rules = self.config.rules.compounds
+        if not rules:
+            return {}, {}
+        targets = self.targets
+        unknown = [t for t in rules if t not in targets.table.index]
+        if unknown:
+            logger.warning(f"compound rules of unknown targets: {', '.join(unknown)}")
+
+        def expected(target):
+            if target not in targets.table.index:
+                return None
+            return _expected(targets, target, time, self.config.target)
+
+        return compound_rules(
+            compounds,
+            candidates,
+            rules,
+            lambda name: targets.target_of(name) or name,
+            expected,
+            keep,
+            None
+            if peaks is None or chromatograms is None
+            else main_traces(chromatograms, peaks),
+        )
+
     def _noise_merges(
         self,
         peaks: pd.DataFrame,
         compounds: pd.DataFrame,
         candidates: pd.DataFrame | None,
+        chromatograms: pd.DataFrame | None = None,
     ) -> dict[int, list[int]]:
         """The noise merges of a run (``esper.processing.rules.noise_merges``), none
-        without suspect screening or if the rule is off."""
-        from esper.processing.rules import noise_merges
+        without suspect screening or if the rule is off; ``chromatograms``: for the
+        shape of the pieces of the saturated compounds (None: none saturated)."""
+        from esper.processing.rules import main_traces, noise_merges
 
         if (
             self.method == TARGET
@@ -552,6 +647,7 @@ class Processor:
             self.libraries,
             self.config.rules.saturation_pieces,
             self.config.suspect.min_score,
+            None if chromatograms is None else main_traces(chromatograms, peaks),
         )
 
     @property
@@ -691,6 +787,13 @@ class Processor:
         self.record(mid, RETENTION_INDEX)
         return found
 
+    def _time(self, mid: int):
+        """The acquisition time of a measurement (where the targets are expected)."""
+        row = self.con.execute(
+            "SELECT acq_datetime FROM measurement WHERE measurement_id = ?", (mid,)
+        ).fetchone()
+        return None if row is None else row[0]
+
     def _chromatograms(self, mid: int) -> tuple[pd.DataFrame, object] | None:
         """(chromatograms, acquisition time) of a measurement, None without them."""
         chromatogram_file, time = self.con.execute(
@@ -725,7 +828,7 @@ class Processor:
         peaks, compounds = detect(frame, self.config.baseline, self.config.detection)
         as_found = list(compounds.columns)
         peaks, compounds, candidates, found = self.identify(peaks, compounds, time)
-        merges = self._noise_merges(peaks, compounds, candidates)
+        merges = self._noise_merges(peaks, compounds, candidates, frame)
         if merges:
             from esper.processing.rules import merge
 
@@ -752,6 +855,21 @@ class Processor:
                 peaks, compounds, time, shared + coelutions
             )
         coelutions = shared + coelutions
+        merges, names = self._compound_rules(
+            compounds, candidates, time, _coelution_compounds(coelutions), peaks, frame
+        )
+        if merges:
+            from esper.processing.rules import merge
+
+            peaks, compounds = merge(peaks, compounds[as_found], merges)
+            compounds = compounds.assign(compound_name=None, valid_candidate=0)
+            peaks, compounds, candidates, found = self.identify(
+                peaks, compounds, time, coelutions
+            )
+        if names:
+            from esper.processing.rules import name_compounds
+
+            compounds = name_compounds(compounds, names)
         _store(
             self.con, mid, self.method, peaks, compounds, candidates, found, coelutions
         )

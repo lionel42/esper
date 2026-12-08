@@ -111,8 +111,12 @@ def fit_pool(workers: int | None = None):
 
 
 def _fit_task(args) -> pd.DataFrame:
-    t, y, rt, start, stop, config = args
-    return px.fit_chromatogram(t, y, rt, start, stop, config)
+    """(t, y, rt, start, stop[, tailing_max], config): see ``fit_chromatograms``."""
+    *data, config = args
+    t, y, rt, start, stop, *bounds = data
+    return px.fit_chromatogram(
+        t, y, rt, start, stop, config, tailing_max=bounds[0] if bounds else None
+    )
 
 
 def fit_chromatograms(
@@ -127,7 +131,8 @@ def fit_chromatograms(
     :param t: rt of the chromatograms, s; None: each task has its own (a part of a chromatogram, e.g.
         a time window of a quadrupole mass).
     :param tasks: (y, rt, start, stop) of each chromatogram (its values and its detected peaks); with
-        ``t`` None, (t, y, rt, start, stop).
+        ``t`` None, (t, y, rt, start, stop); optionally followed by the tail bound of each peak
+        (``peaxart.fit_chromatogram`` ``tailing_max``).
     :param pool: processes (:func:`fit_pool`), else ``workers`` processes are started (None: the number
         of CPUs, 1: in this process).
     :return: the fitted peaks of each task, in order.
