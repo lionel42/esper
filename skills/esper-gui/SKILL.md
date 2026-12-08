@@ -123,7 +123,15 @@ outside `gui/`. Fix what fails, including formatting (`ruff format` on your file
 
 ## 6. Report
 
-Short: what changed for the user (one or two lines), the files (`git -C ~/gitlabs/esper diff
---stat`), the test added and the results of pytest and ruff, the absolute paths of the before /
-after screenshots, anything you noticed but left alone, and a suggested commit message in the
-style of the log (`git log --oneline`: short, lower case, e.g. `fix table stretching`).
+Concise, in this order:
+
+- What changed for the user: one or two lines (how to use it, the setting name if any).
+- The screenshots **in the chat**, as markdown images with their absolute path, each with a
+  one-line caption saying what to look at:
+  `![before](/abs/path/before.png)`, then the after one(s) (one per mode or edge case shown).
+- Anything you noticed but left alone, and uncommitted changes of the user in the files you
+  touched: one line each.
+- A suggested commit message in the style of the log (`git log --oneline`: short, lower case,
+  e.g. `fix table stretching`).
+
+Do not list the files changed nor the tests run: only say so when a test or ruff fails.
