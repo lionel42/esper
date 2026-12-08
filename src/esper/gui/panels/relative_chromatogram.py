@@ -56,7 +56,7 @@ class RelativeChromatogramPanel(BasePanel):
         self.overlays.add_menu(self.plot)
         self.overlays.hidden_changed.connect(self._apply_hidden)
         self.draw_options = source.draw_options
-        self.draw_options.add_menus(self.plot)
+        self.draw_options.add_menus(self.plot, labels=False)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

@@ -118,6 +118,29 @@ class RtWindow(StrEnum):
         return f"± {self.value} s"
 
 
+class PeakLabels(StrEnum):
+    """Compounds labeled in the chromatograms: none, those with a peak on the main mass,
+    on any mass drawn, or all the compounds of the run (on whatever mass)."""
+
+    NONE = "none"
+    MAIN = "main"
+    SHOWN = "shown"
+    ALL = "all"
+
+    @property
+    def text(self) -> str:
+        """In the menus."""
+        return _PEAK_LABELS_TEXTS[self]
+
+
+_PEAK_LABELS_TEXTS = {
+    PeakLabels.NONE: "none",
+    PeakLabels.MAIN: "on the main mass",
+    PeakLabels.SHOWN: "on the masses shown",
+    PeakLabels.ALL: "all compounds",
+}
+
+
 def _choice(value, default: StrEnum) -> StrEnum:
     """``value`` (of a settings file) as a member of the enum of ``default``, ``default``
     if it is none of them."""
@@ -139,6 +162,8 @@ class Settings:
     chromatogram_style: CurveStyle = CurveStyle.LINES
     # rt range shown in the chromatograms around the selected compound
     chromatogram_rt_window: RtWindow = RtWindow.D1
+    # Compounds labeled in the chromatograms
+    chromatogram_labels: PeakLabels = PeakLabels.MAIN
     # Details shown in the chromatogram panel: item key -> shown (gui.panels.
     # chromatogram_info.INFO_ITEMS; the items not in it have their default)
     chromatogram_info: dict[str, bool] = field(default_factory=dict)

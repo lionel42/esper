@@ -19,6 +19,7 @@ from esper.gui.settings import (  # noqa: E402
     CurveStyle,
     Integration,
     Intensity,
+    PeakLabels,
     RtWindow,
     Settings,
     SettingsManager,
@@ -46,12 +47,15 @@ def test_choices_from_json():
                 "chromatogram_integration": "ips",  # name of an earlier version
                 "chromatogram_style": "bogus",
                 "spectrum_intensity": "fit_area",
+                "chromatogram_labels": "all",
             }
         )
     )
     assert loaded.chromatogram_integration is Integration.EXTRACTION
     assert loaded.chromatogram_style is CurveStyle.LINES  # the default
     assert loaded.spectrum_intensity is Intensity.FIT_AREA
+    assert loaded.chromatogram_labels is PeakLabels.ALL
+    assert Settings().chromatogram_labels is PeakLabels.MAIN  # as before the choice
     assert Settings.from_json(loaded.to_json()) == loaded
 
 

@@ -8,6 +8,14 @@
   the extraction, the fitted peaks (filled in the color of the mass, also for the overlaid masses; darker for
   the selected compound), or none (saved in the settings).
   Click on a peak apex to select its compound. Changing file keeps the compound and the mass.
+  Right click > Compound labels: none, on the main mass (default), on the masses shown (also
+  the compounds with a peak only on an overlaid mass), all compounds of the run (saved in the
+  settings as `chromatogram_labels`). The compounds without a peak on the main mass are
+  labeled in grey (rt, name, mass of their most prominent peak) in a row below the others;
+  a click on a label (or on the main curve at its rt) selects its compound. "All compounds"
+  is dense: zoom in, or hover a label to bring it to the front (bold, on a white background).
+  Right click on the File box: the last 15 runs shown (Recent files, saved in the settings as
+  `recent_runs`), then the usual edit actions.
   Right click > Masses overlays other chromatograms: 2nd to 5th most prominent mass of the
   compound, all compound masses, masses peaking here (every mass with a peak apex in the
   visible rt range, most prominent first; follows pans and zooms), all masses, TIC. The main

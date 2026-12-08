@@ -34,8 +34,14 @@ from esper.gui.panels.chromatogram_items import (
 )
 from esper.gui.plotting import add_curve, centered_text, make_plot
 from esper.gui.selection import Selection
-from esper.gui.settings import CurveStyle, Integration, RtWindow, settings_manager
-from esper.gui.style import TARGET_COLOR, overlay_colors
+from esper.gui.settings import (
+    CurveStyle,
+    Integration,
+    PeakLabels,
+    RtWindow,
+    settings_manager,
+)
+from esper.gui.style import OTHER_MASS_LABEL_COLOR, TARGET_COLOR, overlay_colors
 from esper.integration import N_HWHM, integration_bounds
 
 # Headroom above the selected peak
@@ -72,7 +78,14 @@ CHOICE_MENUS = {
     "chromatogram_integration": ("Integration", Integration),
     "chromatogram_style": ("Draw as", CurveStyle),
     "chromatogram_rt_window": ("rt range", RtWindow),
+    "chromatogram_labels": ("Compound labels", PeakLabels),
 }
+# Labels of the peaks: of the selected compounds, of the others
+SELECTED_LABEL_COLOR = "#0050c8"
+# Lines of the labels on the main mass (at most), the labels of the compounds without a
+# peak on it are below them, after a gap of this many lines
+MAIN_LABEL_LINES = 4
+LABEL_GAP_LINES = 0.3
 
 
 @dataclass
@@ -202,6 +215,44 @@ def masses_instead_of_main(peaks: pd.DataFrame, compound_idxs, main_masses) -> l
     return [column_mass(f"{m:g}") for m in own["mass"].drop_duplicates()]
 
 
+def other_compound_peaks(
+    peaks: pd.DataFrame, labeled, shown_masses, labels: PeakLabels
+) -> pd.DataFrame:
+    """The peak labeling each compound not ``labeled`` yet (none on the main mass), by
+    rt: its most prominent peak on the ``shown_masses`` (``PeakLabels.SHOWN``), else
+    (``PeakLabels.ALL``) on any mass, one shown first."""
+    if labels not in (PeakLabels.SHOWN, PeakLabels.ALL):
+        return peaks.iloc[:0]
+    own = peaks[
+        peaks["compound_idx"].notna() & ~peaks["compound_idx"].isin(list(labeled))
+    ]
+    on_shown = own["mass"].isin([m for m in shown_masses if m is not None])
+    if labels is PeakLabels.SHOWN:
+        own, on_shown = own[on_shown], on_shown[on_shown]
+    own = own.assign(_shown=on_shown).sort_values(
+        ["_shown", "prominence"], ascending=False, kind="stable"
+    )
+    own = own.groupby("compound_idx", sort=False).head(1).drop(columns="_shown")
+    return own.sort_values("rt_s", kind="stable")
+
+
+def peak_label(
+    lines: list[str], selected: bool, color="#000", lines_above: float = 0
+) -> pg.TextItem:
+    """Label of a peak, centered below its position, after ``lines_above`` lines
+    (the selected compounds in bold blue); in front of the others, in bold, under the
+    mouse (``HoverText``)."""
+    color = SELECTED_LABEL_COLOR if selected else color
+    # no weight but for the selected compounds: bold when hovered
+    weight = " font-weight:bold;" if selected else ""
+    return centered_text(
+        f'<span style="color:{color};{weight} font-size:8pt">'
+        f"{'<br>'.join(lines)}</span>",
+        anchor=(0.5, -lines_above / len(lines)),
+        hover=True,
+    )
+
+
 class OverlayOptions(QObject):
     """The overlays checked (keys of ``OVERLAYS``), with a 'Masses' menu in several plots.
 
@@ -305,17 +356,20 @@ class DrawOptions(QObject):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.settings = settings_manager()
-        self.integration, self.curve_style, self.rt_window = self._current()
+        self.integration, self.curve_style, self.rt_window, self.labels = (
+            self._current()
+        )
         self.settings.changed.connect(self._on_settings_changed)
 
-    def _current(self) -> tuple[Integration, CurveStyle, RtWindow]:
-        """The integration, curve style and rt range of the settings (as members, also
-        when set as plain strings)."""
+    def _current(self) -> tuple[Integration, CurveStyle, RtWindow, PeakLabels]:
+        """The integration, curve style, rt range and compound labels of the settings
+        (as members, also when set as plain strings)."""
         settings = self.settings.settings
         return (
             Integration(settings.chromatogram_integration),
             CurveStyle(settings.chromatogram_style),
             RtWindow(settings.chromatogram_rt_window),
+            PeakLabels(settings.chromatogram_labels),
         )
 
     def shown_integration(self, fitted: bool) -> Integration:
@@ -330,18 +384,24 @@ class DrawOptions(QObject):
         self.settings.update(replace(self.settings.settings, **{name: key}))
 
     def _on_settings_changed(self) -> None:
-        integration, style, rt_window = self._current()
+        integration, style, rt_window, labels = self._current()
         if rt_window != self.rt_window:
             self.rt_window = rt_window
             self.rt_window_changed.emit()
-        if (integration, style) != (self.integration, self.curve_style):
-            self.integration, self.curve_style = integration, style
+        if (integration, style, labels) != (
+            self.integration,
+            self.curve_style,
+            self.labels,
+        ):
+            self.integration, self.curve_style, self.labels = integration, style, labels
             self.changed.emit()
 
-    def add_menus(self, plot: pg.PlotWidget) -> None:
+    def add_menus(self, plot: pg.PlotWidget, labels: bool = True) -> None:
         """The submenus of ``CHOICE_MENUS`` in the right click menu of a plot, kept in
-        sync with the others."""
+        sync with the others; without the compound labels for a plot without them."""
         for name, (title, choices) in CHOICE_MENUS.items():
+            if name == "chromatogram_labels" and not labels:
+                continue
             submenu = plot.getViewBox().menu.addMenu(title)
             group = QActionGroup(submenu)
             actions = {}
@@ -642,6 +702,8 @@ class ChromatogramPanel(BasePanel):
                 self._annotate(
                     curve.t, curve.y, curve.mass, color=curve.color, labeled=labeled
                 )
+        # the compounds without a peak on these masses (Compound labels)
+        self._label_others(main, curves, labeled)
         self._apply_hidden()
         self._mark_target()
         if keep_range:
@@ -793,6 +855,8 @@ class ChromatogramPanel(BasePanel):
         apex.sigClicked.connect(self._on_apex_clicked)
         self._add(apex)
 
+        if self.draw_options.labels is PeakLabels.NONE:
+            return
         for i, p in enumerate(peaks.itertuples()):
             if labeled is not None and compound_idxs[i] != NO_COMPOUND:
                 if compound_idxs[i] in labeled:
@@ -811,16 +875,66 @@ class ChromatogramPanel(BasePanel):
                     lines.append(
                         "A = –" if np.isnan(areas[i]) else f"A = {areas[i]:.0f}"
                     )
-            color = "#0050c8" if selected else "#000"
-            weight = "bold" if selected else "normal"
-            label = centered_text(
-                f'<span style="color:{color}; font-weight:{weight}; font-size:8pt">'
-                f"{'<br>'.join(lines)}</span>"
-            )
+            label = peak_label(lines, selected)
+            self._select_on_click(label, compound_idxs[i])
             # centered below the apex drawn: of the fit when the fit is drawn
             x = p.fit_rt_s if fitted and np.isfinite(p.fit_rt_s) else rt[i]
             label.setPos(x, y_label[i])
             self._add(label)
+
+    def _label_others(self, main: Curve, curves: list[Curve], labeled: set[int]):
+        """Labels of the compounds not ``labeled`` (``other_compound_peaks``), with the
+        mass of their peak, below the main mass at their rt, under the row of its labels
+        (a click on the main mass there selects the compound); hidden with the mass of
+        their peak, or with the main one."""
+        sel = self.selection
+        drawn = {c.mass for c in curves}
+        peaks = other_compound_peaks(
+            self.data.peaks(sel.measurement_id),
+            labeled,
+            drawn,
+            self.draw_options.labels,
+        )
+        if peaks.empty:
+            return
+        names = self.data.compounds(sel.measurement_id)["main_name"]
+        rt = peaks["rt_s"].to_numpy(dtype=float)
+        compound_idxs = peaks["compound_idx"].to_numpy(dtype=int)
+        y_label = lowest_near(main.t, main.y, rt)
+        with self._items_of(main.mass):
+            apex = pg.ScatterPlotItem(
+                rt,
+                np.interp(rt, main.t, main.y),
+                data=compound_idxs,
+                symbol="o",
+                size=14,
+                pen=None,
+                brush=pg.mkBrush(0, 0, 0, 0),
+                hoverable=True,
+                hoverBrush=pg.mkBrush(0, 120, 255, 80),
+                tip=lambda x, y, data: (
+                    f"{peak_compound_label(names, data)}\nrt {x:.1f}"
+                ),
+            )
+            apex.sigClicked.connect(self._on_apex_clicked)
+            self._add(apex)
+        for i, p in enumerate(peaks.itertuples()):
+            mass = column_mass(f"{p.mass:g}")
+            lines = [
+                f"{p.rt_s:.1f}",
+                html.escape(peak_compound_label(names, compound_idxs[i])),
+                mass_label(mass),
+            ]
+            label = peak_label(
+                lines,
+                compound_idxs[i] in sel.compound_idxs,
+                OTHER_MASS_LABEL_COLOR,
+                lines_above=MAIN_LABEL_LINES + LABEL_GAP_LINES,
+            )
+            self._select_on_click(label, compound_idxs[i])
+            label.setPos(rt[i], y_label[i])
+            with self._items_of(mass if mass in drawn else main.mass):
+                self._add(label)
 
     @staticmethod
     def _fit_label_lines(p, names, compound_idx: int) -> list[str]:
@@ -842,8 +956,18 @@ class ChromatogramPanel(BasePanel):
     def _on_apex_clicked(self, item, points, ev=None) -> None:
         if not len(points) or self.selection.measurement_id is None:
             return
-        compound_idx = int(points[0].data())
-        if compound_idx != NO_COMPOUND:
+        self._select_compound(int(points[0].data()))
+
+    def _select_on_click(self, label, compound_idx: int) -> None:
+        """A click on the label of a peak selects its compound."""
+        label.sigClicked.connect(
+            lambda _, compound_idx=int(compound_idx): self._select_compound(
+                compound_idx
+            )
+        )
+
+    def _select_compound(self, compound_idx: int) -> None:
+        if compound_idx != NO_COMPOUND and self.selection.measurement_id is not None:
             self.selection.select_compound(self.selection.measurement_id, compound_idx)
 
     def _compound_peaks(self) -> pd.DataFrame | None:

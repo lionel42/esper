@@ -9,6 +9,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 pg = pytest.importorskip("pyqtgraph")
+QtCore = pytest.importorskip("PySide6.QtCore")
 
 from esper.gui.panels.chromatogram import DEFAULT_OVERLAYS, OverlayOptions  # noqa: E402
 
@@ -330,3 +331,140 @@ def test_mass_hidden_in_both_chromatograms(app, tmp_path, monkeypatch):
     assert all(i.isVisible() for items in panel._items_of_mass.values() for i in items)
     window.close()
     data.close()
+
+
+def test_other_compound_peaks():
+    """The compounds not labeled on the main mass: on the masses shown (their most
+    prominent peak there), or all of them (a mass shown first), by rt."""
+    import pandas as pd
+
+    from esper.gui.panels.chromatogram import other_compound_peaks
+    from esper.gui.settings import PeakLabels
+
+    peaks = pd.DataFrame(
+        {
+            "compound_idx": pd.array([0, 1, 1, 2, 2, None], dtype="Int64"),
+            "mass": [69.0, 85.0, 101.0, 43.0, 57.0, 85.0],
+            "prominence": [100.0, 50.0, 200.0, 80.0, 90.0, 500.0],
+            "rt_s": [300.0, 320.0, 320.0, 280.0, 280.0, 310.0],
+        }
+    )
+
+    def compounds(labels, shown):
+        found = other_compound_peaks(peaks, {0}, shown, labels)
+        return list(zip(found["compound_idx"], found["mass"]))
+
+    # 1 on 85 (shown, though less prominent than on 101); 2 on no mass shown
+    assert compounds(PeakLabels.SHOWN, {69, 85, None}) == [(1, 85.0)]
+    assert compounds(PeakLabels.ALL, {69, 85}) == [(2, 57.0), (1, 85.0)]
+    assert compounds(PeakLabels.ALL, {69}) == [(2, 57.0), (1, 101.0)]
+    assert compounds(PeakLabels.MAIN, {69, 85}) == []
+    assert compounds(PeakLabels.NONE, {69, 85}) == []
+
+
+def test_compound_labels(app, tmp_path, monkeypatch):
+    """A compound without a peak on the main mass is labeled (with the mass of its peak)
+    when its mass is shown, or always with 'all compounds'; none labeled with 'none'.
+    A click on its label selects it.
+    The choice is in the menu of the chromatogram, not of the relative one."""
+    from test_gui_unit_masses import scan_data
+
+    from esper import db
+    from esper.gui import settings as settings_module
+    from esper.gui.panels.chromatogram import ChromatogramPanel
+    from esper.gui.panels.relative_chromatogram import RelativeChromatogramPanel
+    from esper.gui.selection import Selection
+    from esper.gui.settings import PeakLabels, SettingsManager
+
+    monkeypatch.setattr(
+        settings_module, "_manager", SettingsManager(tmp_path / "settings.json")
+    )
+    data = scan_data(tmp_path)
+    # compound 1: one peak, on m/z 85 only
+    con = db.connect(tmp_path)
+    con.execute(
+        "INSERT INTO compound (measurement_id, compound_idx, rt_mean_s, prominence_sum)"
+        " VALUES (1, 1, 320, 1)"
+    )
+    con.execute(
+        "INSERT INTO peak (measurement_id, peak_idx, compound_idx, mass, rt_s, height,"
+        " prominence) VALUES (1, 3, 1, 85, 320, 5, 5)"
+    )
+    con.commit()
+    con.close()
+    selection = Selection(data)
+    panel = ChromatogramPanel(data, selection)
+    relative = RelativeChromatogramPanel(panel)
+    panel.resize(600, 400)
+    panel.show()
+    selection.select_compound(1, 0)
+    selection.select_mass(69)
+
+    def labels(choice):
+        panel.draw_options.set("chromatogram_labels", choice)
+        panel.redraw()
+        return [
+            item.textItem.toPlainText()
+            for item in panel._annotations
+            if isinstance(item, pg.TextItem)
+        ]
+
+    def other_labels(choice):
+        return [text for text in labels(choice) if "#1" in text]
+
+    assert other_labels(PeakLabels.MAIN) == []
+    assert other_labels(PeakLabels.SHOWN) == []  # m/z 85 not overlaid
+    assert other_labels(PeakLabels.ALL) == ["320.0\n#1\nm/z 85"]
+    panel.overlays.set("compound", True)  # m/z 85 overlaid
+    assert other_labels(PeakLabels.SHOWN) == ["320.0\n#1\nm/z 85"]
+    assert labels(PeakLabels.NONE) == []
+
+    # a click on the label of compound 1 selects it
+    from types import SimpleNamespace
+
+    other_labels(PeakLabels.ALL)
+    (label,) = [
+        item
+        for item in panel._annotations
+        if isinstance(item, pg.TextItem) and "#1" in item.textItem.toPlainText()
+    ]
+    click = SimpleNamespace(
+        button=lambda: QtCore.Qt.MouseButton.LeftButton, accept=lambda: None
+    )
+    label.mouseClickEvent(click)
+    assert selection.compound_idx == 1
+
+    def menus(plot):
+        return [m.title() for m in plot.getViewBox().menu.findChildren(QtWidgets.QMenu)]
+
+    assert "Compound labels" in menus(panel.plot)
+    assert "Compound labels" not in menus(relative.plot)
+    panel.close()
+    data.close()
+
+
+def test_label_under_the_mouse_in_front(app):
+    """Of overlapping labels under the mouse, the topmost (the first to get the hover
+    event) comes to the front, in bold on a background; back when the mouse leaves."""
+    from types import SimpleNamespace
+
+    from esper.gui.panels.chromatogram import peak_label
+
+    first, second = peak_label(["#1"], False), peak_label(["#2"], False)
+
+    def hover(exit=False):
+        event = SimpleNamespace(isExit=lambda: exit, acceptClicks=lambda button: None)
+        for label in (first, second):
+            label.hoverEvent(event)
+
+    hover()
+    assert first.zValue() > second.zValue() == 0
+    assert first.fill.style() != QtCore.Qt.BrushStyle.NoBrush
+    assert second.fill.style() == QtCore.Qt.BrushStyle.NoBrush
+    assert first.textItem.font().bold() and not second.textItem.font().bold()
+    hover()  # still under the mouse
+    assert first.zValue() > 0
+    hover(exit=True)
+    assert first.zValue() == second.zValue() == 0
+    assert first.fill.style() == QtCore.Qt.BrushStyle.NoBrush
+    assert not first.textItem.font().bold()

@@ -88,6 +88,10 @@ def runtype_colors(runtypes: list[str]) -> dict[str, str]:
 TARGET_COLOR = "#008000"
 QUALIFIER_COLORS = ["#66c2a5", "#fc8d62", "#8da0cb", "#e78ac3", "#a6d854"]
 MAGMA_RANGE = (0.25, 0.8)
+# Chromatograms: label of a compound without a peak on the main mass (on another one)
+OTHER_MASS_LABEL_COLOR = "#707070"
+# Label under the mouse, in front of the others (overlapping labels)
+HOVER_LABEL_FILL = (255, 255, 255, 240)
 
 
 def overlay_colors(n: int) -> list[QColor | str]:
