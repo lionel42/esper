@@ -64,6 +64,11 @@ peaks come from (`peak_source`: `alpinac`, or `esper` when esper found them).
 |---|---|---|
 | `tofwerk` | `<run>.alpinac` folders: the alpinac extraction, the chromatograms of `esper chromatograms`, the mass calibration and the h5 file next to the folder | `alpinac`, fitted |
 | `gcwerks` | `<yy>/chromatograms/channel0/<run>` of a GCwerks directory | none: found by esper (see [Peaks](#peaks)) |
+| `synspec` | `D_<yymm>/D_<yymmdd>/M_<ddhhmm>.BIN` of a Synspec GC 955 (e.g. the BTEX of Dübendorf): the detector signal, stored as the `tic` | none |
+
+The format of the Synspec BIN files (header, signals and instrument status at each point,
+5 Hz) is described in `src/esper/sources/synspec.py`; `read_bin` reads all of it, e.g. for
+the status (pump, temperatures) of a run.
 
 [gcwerks](https://github.com/lionel42/gcwerks) (`src/esper/sources/gcwerks.py`):
 

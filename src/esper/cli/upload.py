@@ -19,7 +19,8 @@ from esper.cli.common import (
 
 HELP = (
     "Import the runs of an instrument into an esper data directory: .alpinac "
-    "folders (tofwerk) or the chromatograms of a GCwerks directory (gcwerks)"
+    "folders (tofwerk), the chromatograms of a GCwerks directory (gcwerks) or of a "
+    "Synspec GC 955 (synspec)"
 )
 
 
@@ -30,7 +31,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "source",
         type=Path,
         help="a .alpinac folder or a directory containing some; or a GCwerks directory, "
-        "one of its years (e.g. gcdir/26) or a chromatogram file",
+        "one of its years (e.g. gcdir/26) or a chromatogram file; or a Synspec station "
+        "folder (its D_<yymm> folders), a month or day folder or a .BIN file",
     )
     add_data_dir(parser, "created if needed")
     parser.add_argument(
