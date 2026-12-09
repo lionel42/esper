@@ -10,6 +10,8 @@ instrument  runs                                                  peak_source
 tofwerk     ``<run>.alpinac`` folders (made from the TOFWERK h5)  alpinac (optional)
 gcwerks     ``<yy>/chromatograms/channel0/<run>`` of a GCwerks    None
             directory (chromatograms only)
+synspec     ``D_<yymm>/D_<yymmdd>/M_<ddhhmm>.BIN`` of a Synspec    None
+            GC 955 (chromatogram of its detector only)
 =========== ===================================================== =====================
 
 A source module has:
@@ -51,7 +53,8 @@ logger = logging.getLogger(__name__)
 
 TOFWERK = "tofwerk"
 GCWERKS = "gcwerks"
-INSTRUMENTS = (TOFWERK, GCWERKS)
+SYNSPEC = "synspec"
+INSTRUMENTS = (TOFWERK, GCWERKS, SYNSPEC)
 # Instrument of the data directories made before it was declared (all tofwerk)
 LEGACY_INSTRUMENT = TOFWERK
 # Attribute of a chromatogram frame (stored in its parquet file): "1" when a mass without
