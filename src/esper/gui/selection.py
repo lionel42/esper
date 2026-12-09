@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 from esper.fitting import SOURCE_FIT
 from esper.gui.data import EsperData
+
+# The fields of the selection, saved in its history
+FIELDS = (
+    "measurement_id",
+    "compound_idx",
+    "compound_idxs",
+    "candidate",
+    "mass",
+    "rt",
+    "target",
+    "reference",
+)
+# A change of one of these is a step of the history (an rt or a reference alone is not)
+STEP_FIELDS = {"measurement_id", "compound_idxs", "candidate", "target", "mass"}
+# Steps kept to go back to
+HISTORY_SIZE = 200
 
 
 class Selection(QObject):
@@ -35,6 +51,10 @@ class Selection(QObject):
     ``EsperData.measured_masses``) are drawn each as a curve.
 
     ``changed`` is emitted with the set of fields that changed.
+
+    ``back`` and ``forward`` go through the history of what was selected, as in a
+    browser: a change of the run, compounds, target, candidate or mass is a step; the
+    changes made in one go (one event: a click, a link) are one step.
     """
 
     changed = Signal(set)
@@ -52,6 +72,12 @@ class Selection(QObject):
         self.rt: float | None = None
         self.target: str | None = None
         self.reference: tuple[str, str] | None = None
+        # the states before (last one: the previous) and after the current one
+        self._back: list[dict] = []
+        self._forward: list[dict] = []
+        self._restoring = False
+        # a step was saved for the current event: its other changes are in it
+        self._step_open = False
 
     def _set(self, **values) -> None:
         if "compound_idx" in values and "compound_idxs" not in values:
@@ -62,10 +88,72 @@ class Selection(QObject):
         }:
             values["reference"] = None
         changed = {k for k, v in values.items() if getattr(self, k) != v}
+        if changed & STEP_FIELDS and not self._restoring:
+            self._save_step()
         for k in changed:
             setattr(self, k, values[k])
         if changed:
             self.changed.emit(changed)
+
+    # --- history ----------------------------------------------------------------------
+
+    def _state(self) -> dict:
+        return {k: getattr(self, k) for k in FIELDS}
+
+    def _save_step(self) -> None:
+        """Save the state before a change, once for the changes of one event."""
+        if self._step_open:
+            return
+        if self.measurement_id is not None or self.label is not None:
+            self._back = [*self._back, self._state()][-HISTORY_SIZE:]
+            self._forward = []
+        self._open_step()
+
+    def _open_step(self) -> None:
+        """No more step saved until the end of the current event (its timer)."""
+        # Without an application (scripts, tests) each change is a step
+        if QCoreApplication.instance() is not None:
+            self._step_open = True
+            QTimer.singleShot(0, self, self._close_step)
+
+    def _close_step(self) -> None:
+        self._step_open = False
+
+    def can_go_back(self) -> bool:
+        return bool(self._back)
+
+    def can_go_forward(self) -> bool:
+        return bool(self._forward)
+
+    def back(self) -> bool:
+        """Select again what was selected before; False if nothing was."""
+        if not self._back:
+            return False
+        self._forward.append(self._state())
+        self._restore(self._back.pop())
+        return True
+
+    def forward(self) -> bool:
+        """Undo a ``back``; False if there is nothing to go forward to."""
+        if not self._forward:
+            return False
+        self._back.append(self._state())
+        self._restore(self._forward.pop())
+        return True
+
+    def _restore(self, state: dict) -> None:
+        self._restoring = True
+        try:
+            self._set(**state)
+        finally:
+            self._restoring = False
+
+    def clear_history(self) -> None:
+        """Forget the history, also the selection made next in the same event (the
+        compound kept by a merge)."""
+        self._back = []
+        self._forward = []
+        self._open_step()
 
     @property
     def label(self) -> str | None:
@@ -200,7 +288,9 @@ class Selection(QObject):
         """The identification of a compound was edited (or compounds merged): the selected compound may have a new name.
 
         ``changed`` is emitted with ``"identification"``, for what shows the names to reload.
+        The history is cleared: its names and compounds may be no more.
         """
+        self.clear_history()
         values = {}
         if self.measurement_id is not None and self.compound_idx is not None:
             candidate = self.data.candidate_of(self.measurement_id, self.compound_idx)

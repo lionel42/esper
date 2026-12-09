@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pandas as pd
 import pytest
 
@@ -408,3 +410,74 @@ def test_runs_without_sample_type_plotted(selection):
         2: "unknown",
     }
     assert data.sample_types() == ["air", "unknown"]
+
+
+@pytest.fixture
+def app():
+    """Changes made in one go are one step only with an application (its event loop)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+def test_back_and_forward(selection, app):
+    def done():
+        # the end of the event (its timer, with a QApplication): the next change is a new step
+        selection._close_step()
+
+    selection.select_measurement(1)
+    done()
+    assert not selection.can_go_back()  # nothing was selected before
+    selection.select_compound(1, 1)
+    done()
+    selection.select_mass(86)
+    selection.select_rt(410.0)  # an rt alone is no step
+    done()
+    selection.select_target_in(2, "CFC-12")
+    selection.select_mass(87)  # in the same event: one step with the target
+    done()
+
+    assert selection.back()
+    assert (selection.measurement_id, selection.compound_idx, selection.mass) == (
+        1,
+        1,
+        86,
+    )
+    assert selection.rt == 410.0
+    assert selection.back()
+    assert (selection.compound_idx, selection.mass) == (1, 85)
+    assert selection.forward()
+    assert selection.forward()
+    assert (selection.measurement_id, selection.target, selection.mass) == (
+        2,
+        "CFC-12",
+        87,
+    )
+    assert not selection.forward()
+
+    # A new selection after going back: what was after is forgotten
+    selection.back()
+    done()
+    selection.select_compound(1, 0)
+    done()
+    assert not selection.can_go_forward()
+    selection.back()
+    assert selection.compound_idx == 1
+
+    selection.identification_edited()
+    assert not selection.can_go_back()
+    done()
+
+
+def test_no_step_back_to_merged_compounds(selection, app):
+    """A merge clears the history, then selects the compound kept (same event): the
+    compounds merged away are not a step to go back to."""
+    selection.select_measurement(1)
+    selection._close_step()
+    selection.select_compounds(1, [0, 1])
+    selection._close_step()
+    selection.identification_edited()
+    selection.select_compound(1, 0)
+    selection._close_step()
+    assert not selection.can_go_back()

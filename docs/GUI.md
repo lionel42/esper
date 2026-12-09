@@ -43,6 +43,11 @@
   calibrant residuals (View menu) show each calibrant peak minus the calibration of its window.
   The y ranges leave out the few outliers (right click > View All shows them).
 
+The back button of the mouse (or Alt+Left) goes back to what was selected before, in any
+view: the run, compound, target or mass (with its rt), as in a browser; the forward button
+(Alt+Right) goes forward again. Editing an identification, merging compounds or refitting
+clears this history.
+
 The View menu lists the optional panels of the current view: compound table, relative
 chromatograms and spectrum (Chromatograms), chromatogram and spectrum of the selected point (Results),
 drift in the run and calibrant residuals (Mass calibration). The

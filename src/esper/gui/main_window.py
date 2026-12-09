@@ -10,7 +10,7 @@ from importlib import resources
 from pathlib import Path
 
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QStackedWidget,
+    QWidget,
 )
 
 from esper import __version__, db
@@ -42,6 +43,8 @@ from esper.link import Link, LinkError, parse_link
 VIEWS: list[type[BaseView]] = [ChromatogramsView, ResultsView, SearchView, MassCalView]
 # A link received while a dialog is open: tried again every [ms]
 LINK_RETRY_MS = 500
+# The mouse buttons going back and forward through the selections
+NAVIGATION_BUTTONS = (Qt.MouseButton.BackButton, Qt.MouseButton.ForwardButton)
 
 
 class MainWindow(QMainWindow):
@@ -60,6 +63,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.stack)
         self._build_menus()
         self._build_statusbar()
+        # the back and forward buttons of the mouse, over any widget (eventFilter)
+        QApplication.instance().installEventFilter(self)
 
         if data_dir is not None:
             self.open_data(data_dir)
@@ -98,6 +103,16 @@ class MainWindow(QMainWindow):
         for i in range(len(VIEWS)):
             action = QAction(self, shortcut=QKeySequence(f"Ctrl+{i + 1}"))
             action.triggered.connect(lambda _=False, i=i: self.show_view(i))
+            self.addAction(action)
+        # Back to what was selected before (and forward again), also with the mouse
+        # (not the platform's StandardKey.Back: it may hold Backspace)
+        for keys, step in (
+            (("Alt+Left", "Back"), self.go_back),
+            (("Alt+Right", "Forward"), self.go_forward),
+        ):
+            action = QAction(self)
+            action.setShortcuts([QKeySequence(key) for key in keys])
+            action.triggered.connect(step)
             self.addAction(action)
 
         help_menu = self.menuBar().addMenu("&Help")
@@ -291,6 +306,34 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         self.view_buttons.button(index).setChecked(True)
         self._fill_view_menu()
+
+    def go_back(self) -> None:
+        if self.selection is not None and not self.selection.back():
+            self.statusBar().showMessage("Nothing to go back to", 2000)
+
+    def go_forward(self) -> None:
+        if self.selection is not None and not self.selection.forward():
+            self.statusBar().showMessage("Nothing to go forward to", 2000)
+
+    def eventFilter(self, watched, event) -> bool:
+        # Only the widgets of this window: not its dialogs nor menus (the event also
+        # goes to the QWindow first, not a QWidget)
+        # A quick second press comes as a press, then a double click: the double click
+        # is only kept from the widgets
+        if (
+            event.type()
+            in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
+            and isinstance(watched, QWidget)
+            and watched.window() is self
+            and event.button() in NAVIGATION_BUTTONS
+        ):
+            if event.type() == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.BackButton:
+                    self.go_back()
+                else:
+                    self.go_forward()
+            return True
+        return super().eventFilter(watched, event)
 
     def _update_status(self, fields=None) -> None:
         sel = self.selection
