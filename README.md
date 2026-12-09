@@ -244,6 +244,8 @@ processing:
     noise_merge: true       # unidentified compounds merged into an identified one they improve
     saturation_pieces: 10   # an identified compound with this many in its range takes them all
     drop_unfitted_single_peaks: true   # compounds of one peak the fit rejected: deleted
+    compounds:              # per target, for this instrument (none by default): its pieces
+      H2O: {tailing_max: 10}  # (same shape of the main ion) merged and named; tail bound of its fit
 ```
 
 ### Retention indices
